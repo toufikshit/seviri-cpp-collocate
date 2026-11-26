@@ -161,8 +161,19 @@ def http_source(url: str, session, size: int | None = None, retries: int = 6, ti
     return ByteSource(fetch, size, block, name=url_without_userinfo(url))
 
 
-def probe_size(url: str, session, timeout: float = 60) -> tuple[int, bool]:
-    """(size in bytes, range_supported) from a one-byte range request."""
+def probe_size(url: str, session, timeout: float = 60, retries: int = 5) -> tuple[int, bool]:
+    """(size in bytes, range_supported) from a one-byte range request (retried on connection errors)."""
+    for k in range(retries):
+        try:
+            return _probe_once(url, session, timeout)
+        except OSError:
+            if k == retries - 1:
+                raise
+            time.sleep(min(60.0, 2.0 ** (k + 1)))
+    raise IOError("unreachable")
+
+
+def _probe_once(url, session, timeout):
     r = session.get(url, headers={"Range": "bytes=0-0"}, timeout=timeout, stream=True)
     try:
         if r.status_code == 206 and "Content-Range" in r.headers:

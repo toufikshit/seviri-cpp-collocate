@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin
@@ -29,7 +30,14 @@ def list_order(order_id: str, session=None, base: str = DEFAULT_BASE) -> pd.Data
     """List the TAR files of an order with size, ETag, Last-Modified and HTTP range support (verified per file)."""
     s = session or make_session()
     url = order_url(order_id, base)
-    r = s.get(url, timeout=60)
+    for k in range(5):
+        try:
+            r = s.get(url, timeout=60)
+            break
+        except OSError:
+            if k == 4:
+                raise
+            time.sleep(2 ** (k + 1))
     if r.status_code != 200:
         raise PermissionError(f"order directory {url_without_userinfo(url)} answered HTTP {r.status_code} "
                               "(expired order, wrong id or missing credentials)")
@@ -39,7 +47,14 @@ def list_order(order_id: str, session=None, base: str = DEFAULT_BASE) -> pd.Data
     def one(n):
         u = urljoin(url, n)
         size, rng = probe_size(u, s)
-        h = s.head(u, timeout=60)
+        for k in range(5):
+            try:
+                h = s.head(u, timeout=60)
+                break
+            except OSError:
+                if k == 4:
+                    raise
+                time.sleep(2 ** (k + 1))
         return dict(tar=n, url=url_without_userinfo(u), size_bytes=size, range_supported=rng,
                     etag=h.headers.get("ETag", ""), last_modified=h.headers.get("Last-Modified", ""),
                     checked_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
