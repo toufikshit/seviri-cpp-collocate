@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 (2026-11-26)
+- Worker sizing uses the CPUs and memory the job may actually use (affinity mask, PBS/SLURM variables, cgroup v1/v2
+  limits), not the whole node; important on MetaCentrum and other shared HPC nodes.
+- Order listing and size probes retry when the server drops a connection.
+
 ## 0.1.0 (2026-11-26)
 First release.
 - `download`: CM SAF order inventory (TAR headers over HTTP ranges), selective member retrieval with resume and

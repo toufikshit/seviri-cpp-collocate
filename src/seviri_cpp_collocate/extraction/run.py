@@ -32,20 +32,22 @@ ATTRIBUTION = ("Contains modified CM SAF data: CLAAS-3 CPP (DOI:10.5676/EUM_SAF_
 
 
 def auto_workers(n_tasks: int, mem_per_worker_mb: float = 300.0, requested=None) -> dict:
-    """Workers from detected CPUs and available memory (``requested`` int overrides, capped by n_tasks)."""
-    cpus = os.cpu_count() or 1
-    try:
-        import psutil
-        avail = psutil.virtual_memory().available / 2 ** 20
-    except Exception:  # noqa: BLE001
-        avail = 4096.0
+    """Workers from the CPUs and memory this job may use (``requested`` int overrides, capped by n_tasks).
+
+    On HPC nodes (PBS/MetaCentrum, SLURM, containers) the job's allocation is used, not the whole node
+    (see :mod:`seviri_cpp_collocate.resources`).
+    """
+    from ..resources import detect
+    r = detect()
+    cpus, avail = r["cpus"], r["available_mb"]
     by_mem = max(1, int(0.7 * avail // mem_per_worker_mb))
     if requested not in (None, "auto", 0):
         n = int(requested)
     else:
         n = min(cpus, by_mem)
     n = max(1, min(n, max(1, n_tasks)))
-    return dict(workers=n, cpus=cpus, available_mb=round(avail), mem_per_worker_mb=round(mem_per_worker_mb), by_memory=by_mem)
+    return dict(workers=n, cpus=cpus, available_mb=round(avail), mem_per_worker_mb=round(mem_per_worker_mb),
+                by_memory=by_mem, cpu_source=r["sources"]["cpus"], memory_source=r["sources"]["memory"])
 
 
 def _digest_df(df: pd.DataFrame | None) -> str:
@@ -205,7 +207,11 @@ def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame 
             flush([rec])
             _local(i, len(todo), rec, log)
     else:
-        with ProcessPoolExecutor(wk["workers"], initializer=engine.init_worker, initargs=(state,)) as ex:
+        # never 'fork': callers may run threads that hold locks (e.g. h5py, HTTP pools) at fork time
+        import multiprocessing as mp
+        ctx = mp.get_context("forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn")
+        with ProcessPoolExecutor(wk["workers"], mp_context=ctx, initializer=engine.init_worker,
+                                 initargs=(state,)) as ex:
             futs = {ex.submit(_worker_task, p, str(out), digest): p for p in todo}
             for i, f in enumerate(as_completed(futs), 1):
                 p = futs[f]
