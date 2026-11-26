@@ -1,0 +1,156 @@
+{
+ "synthetic_cth_case": [
+  {
+   "site": "T0",
+   "native": 0,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 19.100000381469727,
+   "true_offset_km": 2.809999942779541
+  },
+  {
+   "site": "T1",
+   "native": 9,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 12.140000343322754,
+   "true_offset_km": 3.319999933242798
+  },
+  {
+   "site": "T2",
+   "native": 9,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 13.180000305175781,
+   "true_offset_km": 1.3700000047683716
+  },
+  {
+   "site": "T3",
+   "native": 0,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 12.119999885559082,
+   "true_offset_km": 2.630000114440918
+  },
+  {
+   "site": "T4",
+   "native": 0,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 18.15999984741211,
+   "true_offset_km": 1.4900000095367432
+  },
+  {
+   "site": "T5",
+   "native": 0,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 18.15999984741211,
+   "true_offset_km": 0.6200000047683716
+  },
+  {
+   "site": "T6",
+   "native": 0,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 12.109999656677246,
+   "true_offset_km": 3.069999933242798
+  },
+  {
+   "site": "T7",
+   "native": 0,
+   "corrected": 9,
+   "status": "corrected",
+   "shift_km": 12.130000114440918,
+   "true_offset_km": 1.5
+  },
+  {
+   "site": "shadow",
+   "native": 9,
+   "corrected": 9,
+   "status": "unresolved",
+   "shift_km": 0.0,
+   "true_offset_km": 14.489999771118164
+  }
+ ],
+ "displacement_by_height": [
+  {
+   "H_km": 2,
+   "displacement_km_median": 2.8348417465585105,
+   "displacement_km_max": 6.582982983650823,
+   "stations_pixel_changes": 0.416
+  },
+  {
+   "H_km": 4,
+   "displacement_km_median": 5.671990016051795,
+   "displacement_km_max": 13.190707499318048,
+   "stations_pixel_changes": 1.0
+  },
+  {
+   "H_km": 6,
+   "displacement_km_median": 8.511450371927168,
+   "displacement_km_max": 19.82344851977318,
+   "stations_pixel_changes": 1.0
+  },
+  {
+   "H_km": 8,
+   "displacement_km_median": 11.353228399478136,
+   "displacement_km_max": 26.481486120687215,
+   "stations_pixel_changes": 1.0
+  },
+  {
+   "H_km": 10,
+   "displacement_km_median": 14.197329705972944,
+   "displacement_km_max": 33.16510561543671,
+   "stations_pixel_changes": 1.0
+  },
+  {
+   "H_km": 12,
+   "displacement_km_median": 17.04375992083802,
+   "displacement_km_max": 39.87459769226069,
+   "stations_pixel_changes": 1.0
+  },
+  {
+   "H_km": 14,
+   "displacement_km_median": 19.892524695594837,
+   "displacement_km_max": 46.61025855703197,
+   "stations_pixel_changes": 1.0
+  }
+ ],
+ "real_sensitivity_10_scenes": {
+  "heights_m": [
+   0.0,
+   1000.0,
+   2000.0,
+   4000.0,
+   6000.0,
+   8000.0,
+   10000.0,
+   12000.0,
+   14000.0
+  ],
+  "frac_class_changed": [
+   0.0,
+   0.0208,
+   0.0656,
+   0.0984,
+   0.1024,
+   0.1232,
+   0.1488,
+   0.1872,
+   0.2032
+  ],
+  "frac_class_changed_given_native_cloudy": [
+   0.0,
+   0.0543,
+   0.0797,
+   0.163,
+   0.1775,
+   0.2355,
+   0.279,
+   0.3551,
+   0.3877
+  ],
+  "n_site_times": 1250
+ }
+}

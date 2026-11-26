@@ -1,0 +1,9 @@
+seviri-cpp-collocate processes data of the EUMETSAT Satellite Application Facility on Climate Monitoring (CM SAF).
+No CM SAF data are distributed with this software, except the small table
+src/seviri_cpp_collocate/data/acq_time_by_row.csv (scan-line acquisition time per image row), derived from the
+CM SAF CLAAS-3 Level 2 Auxiliary Data (claas3_level2_aux_data.nc, DOI:10.5676/EUM_SAF_CM/CLAAS/V003).
+
+CM SAF data are owned by EUMETSAT and are available to all users free of charge and with no conditions to use.
+Products derived from them must display: "Copyright (c) <year> EUMETSAT". Please cite
+CLAAS-3: https://doi.org/10.5676/EUM_SAF_CM/CLAAS/V003 and register at https://www.cmsaf.eu/.
+Output files written by this package carry this attribution in their global attributes.

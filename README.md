@@ -1,0 +1,186 @@
+# seviri-cpp-collocate
+
+`seviri-cpp-collocate` extracts **CM SAF SEVIRI cloud physical properties** (CPP, CLAAS-3), including the **extended
+cloud phase `cph_ext`**. It works at **point sites** (disdrometers, gauges, stations) and along **commercial microwave
+links** (CMLs). It uses exact native MSG geolocation and per-pixel scan time, and offers a cloud-top-height
+**parallax correction**.
+
+Three functions cover the workflow:
+
+```python
+import seviri_cpp_collocate as scc
+
+if __name__ == "__main__":   # extraction uses a process pool (required on Windows)
+    scc.download("ORD73004", "cmsaf", start="2022-01-12T12:00", end="2022-01-12T12:45")   # order id + credentials
+    scc.extract("cmsaf/scenes", "out", points="sites.csv", cmls="links.csv")              # -> out/points.nc, out/cmls.nc
+    scc.plot("out/points.nc", scene="cmsaf/scenes/CPPin20220112120000405SVMSGI1MD.nc", out="map.png")
+```
+
+The same steps from the command line:
+
+```bash
+cmsaf-cpp download ORD73004 cmsaf --start 2022-01-12T12:00 --end 2022-01-12T12:45
+cmsaf-cpp extract cmsaf/scenes out --points sites.csv --cmls links.csv --parallax sensitivity --neighbourhood
+cmsaf-cpp plot out/points.nc map.png --scene cmsaf/scenes/CPPin20220112120000405SVMSGI1MD.nc
+cmsaf-cpp inspect cmsaf/scenes/CPPin20220112120000405SVMSGI1MD.nc      # variable / class-code audit
+cmsaf-cpp validate cmsaf/scenes/CPPin20220112120000405SVMSGI1MD.nc --aux claas3_level2_aux_data.nc
+cmsaf-cpp download ORD73004 cmsaf --inventory-only                       # list TARs and scenes only
+```
+
+## Install
+
+```bash
+pip install "git+https://github.com/toufikshit/seviri-cpp-collocate"
+pip install "seviri-cpp-collocate[plot,parquet] @ git+https://github.com/toufikshit/seviri-cpp-collocate"
+pip install "seviri-cpp-collocate[satpy] @ git+https://github.com/toufikshit/seviri-cpp-collocate"   # Satpy cross-checks
+```
+
+The first line installs the core; the second adds plotting and Parquet output; the third adds the Satpy cross-checks.
+Core dependencies are numpy, pandas, xarray, h5py, h5netcdf, netCDF4, pyproj, requests and psutil. Python 3.10 or
+later is required. `requirements-lock.txt` pins the exact environment the validation ran in.
+
+## Inputs
+
+**Points** (`--points`, a CSV or a DataFrame) use WGS84 coordinates. Extra columns are kept.
+
+```
+site_id,latitude,longitude,altitude_m
+EPFL_COMMON_2011_20,47.4166,8.638,433
+example_lusaka,-15.4167,28.2833,1279
+```
+
+`altitude_m` may be empty; the output then flags `altitude_missing`. To flag sites whose coordinates are uncertain, add
+an optional `position_uncertain` or `position_uncertainty_m` column. The output carries the flag as
+`position_uncertain`.
+
+**CMLs** (`--cmls`) need `link_id,latitude_a,longitude_a,latitude_b,longitude_b`. These columns are optional:
+- `sublink_id`, `frequency_ghz`, `polarization`, `cadence_s`;
+- `length_km`, which is checked against the geodesic length;
+- `altitude_a_m`, `altitude_b_m`.
+
+## Credentials
+
+This package never stores credentials. It takes them from the first of these sources that is available:
+1. the `user=` and `password=` arguments; on the command line, `--user` with `--ask-password` (the password is not
+   echoed);
+2. the environment variables `CMSAF_USER` and `CMSAF_PASSWORD`;
+3. a netrc entry `machine cmsaf.dwd.de login … password …` in `~/.netrc`, `%USERPROFILE%\_netrc`, or the file named by
+   `NETRC=`.
+
+URLs are logged and stored without user info.
+
+## What `download` does
+
+1. **Inventory.** It lists the order's TARs and checks **HTTP range support for each file**: a `Range: bytes=0-0`
+   request must return 206. It then walks every TAR **header** with small range reads to build a member inventory
+   (`inventory/<order>_members.csv`). Every header checksum and the end-of-archive marker are verified.
+2. **Selective retrieval.** It fetches **only the requested scenes**, as byte ranges of their TAR. Partial files are
+   resumable (`*.part`), and failed requests are retried with back-off. Each member is verified before it is renamed:
+   - its size must equal the size in the TAR header;
+   - its header is re-read and its checksum checked;
+   - the HDF5 signature is checked;
+   - **every compressed chunk is inflated**, and zlib verifies each deflate stream's Adler-32.
+
+   The SHA-256 of each file is recorded in `scenes/manifest.csv`.
+3. **Whole-TAR fallback.** Without range support, or with `mode="tar"`, it downloads whole TARs in parallel, resumable
+   segments. It records the MD5, which is compared with an official list when one is given via `md5_file=`. It then
+   verifies all members and extracts them by offset.
+4. **Safety limits.** It stops before any transfer over 5 GiB unless `confirm_large=True` (`--yes-large`), and it
+   checks free disk space first.
+
+## What `extract` does
+
+- **Speed:**
+  - Each scene is **opened once**. All targets are served from **one read per variable**, over the union of the
+    pixels needed.
+  - The native-pixel lookup is **vectorised**. It uses each file's own projection attributes and axes; no grid is
+    hard-coded.
+  - Scenes run in a **process pool sized from the CPU count and available memory** (`workers="auto"`).
+- **Incremental output.** Results are written per scene to `out/parts/`, with a manifest that holds a configuration
+  digest. Re-running resumes, and never mixes parts made with another configuration. The final outputs are `points.nc`
+  and `cmls.nc` (CF NetCDF4).
+- **Genuine class codes.** `cph_ext` and `cph` are the CM SAF codes as stored:
+
+  | code | 0 | 3 | 4 | 6 | 7 | 8 | 9 | −1 |
+  |---|---|---|---|---|---|---|---|---|
+  | `cph_ext` class | clear | water | supercooled | opaque ice | cirrus | overlap | overshooting convection | no valid pixel |
+
+  The code table is checked against the file attributes on every scene. Basic `cph` is never substituted for
+  `cph_ext`, and a file without `cph_ext` stops with an error.
+- **Along CMLs:**
+  - Categorical classes are reported as **length fractions, dominant class, dominant share and covered fraction**.
+    They are never averaged.
+  - Continuous variables are length-weighted means over valid samples, with their standard deviation.
+  - The default strategy is length-weighted geodesic sampling, at about 20 samples per pixel spacing. Midpoint,
+    nearest-valid, 3×3 neighbourhood and full per-pixel profiles are also available.
+- **Time.** Each output has three times:
+  - the nominal scene time;
+  - the **effective observation time of the pixel** (nominal time plus the CM SAF scan-line acquisition time);
+  - the start of the user interval that contains it. This is a floor, never a round to the nearest slot.
+- **Tables.** `scc.to_table("out/points.nc")` gives a long table for downstream pipelines, with the integer codes kept.
+
+## Parallax
+
+Choose with `parallax="none" | "cth" | "sensitivity"`.
+
+- **`cth`** is an exact line-of-sight correction using cloud-top height (CTH).
+  - **How the pixel is chosen.** For each target it selects the pixel whose own cloud top, placed above the target,
+    appears in that very pixel. This is a self-consistent inversion along the apparent-position trace. The highest
+    consistent cloud is taken, i.e. the top of the column.
+  - **Satellite position.** The file's actual satellite position is used.
+  - **CTH source.** CPP files contain **no CTH**. Provide the matching CM SAF cloud-top (CTX) files with `cth_dir=`.
+    Without CTH this mode refuses to run.
+  - **Recorded per output:** the native pixel, the selected pixel, the CTH, the shift, the corrected cloud location,
+    the inversion status, and whether the pixel stays the same under a ±1 km CTH perturbation.
+- **`sensitivity`** reports the classes at the pixels that would carry a cloud top at prescribed heights (default
+  0–14 km). It needs no CTH.
+
+[docs/METHODS.md](docs/METHODS.md) describes the algorithm and its uncertainty budget.
+[docs/VALIDATION.md](docs/VALIDATION.md) gives the evidence.
+
+## Verified example (genuine ORD73004 data)
+
+This example ran on 10 verified scenes of order ORD73004 (CLAAS-3 ICDR CPP, Meteosat-11, January 2022). The targets
+were 125 DISDRODB station coordinates and a 428-link CML network. Extraction took 10.8 s with 9 auto-detected workers,
+plus 2.1 s of assembly.
+
+```python
+s = scc.extract("cmsaf/scenes", "out", points="disdrodb_stations.csv", cmls="links.csv",
+                neighbourhood=True, profile=True)
+scc.to_table(s["points_file"]).query("site_id == 'EPFL_COMMON_2011_20'")
+```
+
+```
+site_id              time                observation_time         interval_start       pixel_row pixel_col geoloc_distance_km cph_ext cph  cot
+EPFL_COMMON_2011_20  2022-01-12 00:00:00 2022-01-12 00:11:21.660  2022-01-12 00:00:00  393       2060      2.759              4       1    NaN
+EPFL_COMMON_2011_20  2022-01-12 11:45:00 2022-01-12 11:56:21.660  2022-01-12 11:45:00  393       2060      2.759              0       0    0.0
+```
+
+The longest link is 78 km and crosses 29 pixels. At 12:00 its path is 63 % cirrus (7), 13 % opaque ice (6) and 7 %
+water (3). The output gives `cph_ext_dominant = 7`, `cph_ext_dominant_share = 0.63` and
+`cph_ext_covered_fraction = 1.0`.
+
+![sites](docs/figures/F1_points_switzerland_20220112T1200.png)
+
+The parallax figure uses a synthetic, forward-rendered cloud with 10 km tops. Native pixels are blue and CTH-corrected
+pixels are red.
+
+![parallax](docs/figures/F3_parallax_synthetic_cth.png)
+
+**Validation summary** ([details](docs/VALIDATION.md)):
+- Geolocation equals the CM SAF auxiliary lat/lon (max 1.6 µm) and PROJ (1e−16 rad).
+- 125/125 station pixels and 875/875 parallax pixels equal an independent implementation.
+- The CML path `cph` mode agrees with an independent extraction on 428/428 links.
+- Range-retrieved scene files are byte-identical to conventional TAR extraction.
+
+**Limitation:** the `cth` parallax mode is validated geometrically and on synthetic clouds. It has not yet been
+validated on genuine CM SAF CTH, because the CPP order contains none.
+
+## Licence and attribution
+
+The code is under BSD-3-Clause. This package distributes **no CM SAF data**, except a 3712-value scan-time table
+derived from the CM SAF CLAAS-3 auxiliary file (see `NOTICE`).
+
+Products made with this package contain modified CM SAF data and must show **"Copyright (c) EUMETSAT"**. Please cite
+CLAAS-3: https://doi.org/10.5676/EUM_SAF_CM/CLAAS/V003. Output files carry this attribution in their global
+attributes.

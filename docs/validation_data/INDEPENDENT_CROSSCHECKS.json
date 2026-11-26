@@ -1,0 +1,33 @@
+{
+ "a_station_pixels_n": 125,
+ "a_station_pixel_mismatches_vs_independent_g1": 0,
+ "a_station_to_centre_km_max_diff": 1.1855383297287858e-07,
+ "a_scan_offset_s_max_diff_vs_independent": 6.108281252181769e-05,
+ "b_actual_vs_nominal_satellite_10km_cloud_shift_km_max": 0.6091395611730626,
+ "b_parallax_pixel_mismatches_total": 0,
+ "b_displacement_km_max_abs_diff": 0.0003932043111518624,
+ "c_zambia_label_2022-01-12T12:00": {
+  "n_links": 428,
+  "n_compared_cph": 428,
+  "cph_mode_agreement": 1.0,
+  "cot_median_abs_diff": 0.004842042922973633,
+  "cot_corr": 0.9999940917692283,
+  "cwp_median_abs_diff": 5.241157487034798e-05
+ },
+ "c_zambia_label_2022-01-12T12:15": {
+  "n_links": 428,
+  "n_compared_cph": 428,
+  "cph_mode_agreement": 0.969626168224299,
+  "cot_median_abs_diff": 2.8216803073883057,
+  "cot_corr": 0.8254339188080511,
+  "cwp_median_abs_diff": 0.03938131406903267
+ },
+ "c_zambia_label_2022-01-12T11:45": {
+  "n_links": 428,
+  "n_compared_cph": 428,
+  "cph_mode_agreement": 0.9509345794392523,
+  "cot_median_abs_diff": 3.778329610824585,
+  "cot_corr": 0.9077513955973364,
+  "cwp_median_abs_diff": 0.042219243943691254
+ }
+}

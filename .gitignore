@@ -1,0 +1,40 @@
+# data: CM SAF products and research data are never committed
+*.nc
+*.nc4
+*.h5
+*.hdf
+*.tar
+*.part
+*.segments
+*.parquet
+*.npz
+*.npy
+/data/
+/scenes/
+/outputs/
+/inventory/
+# local credentials / environment
+.env
+.env.*
+.netrc
+_netrc
+*.pem
+*.key
+credentials*
+secrets*
+.claude/
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+# figures produced by local runs (docs/figures is tracked explicitly)
+*.png
+!docs/figures/*.png

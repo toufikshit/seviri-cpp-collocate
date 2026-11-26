@@ -1,0 +1,7 @@
+case,scenes,points,cmls,samples,parallax,workers,cpus,available_mb_at_start,extraction_s,total_s_incl_assembly,scenes_per_s,target_scene_pairs_per_s,peak_rss_mb_all_processes,failed
+real_40scenes_w1,40,125,428,36037,none,1,14,4559,23.65,24.1,1.691,935,186,0
+real_40scenes_w4,40,125,428,36037,none,4,14,4275,9.57,10.0,4.18,2311,837,0
+real_40scenes_w8,40,125,428,36037,none,8,14,4264,10.32,10.8,3.876,2143,1446,0
+real_40scenes_wauto,40,125,428,36037,none,9,14,4747,10.46,10.9,3.824,2115,1589,0
+synthetic_5000pts_2000cml_40scenes_auto,40,5000,2000,104077,none,7,14,4635,14.68,15.5,2.725,19074,1582,0
+real_40scenes_sensitivity_auto,40,125,428,36037,sensitivity,5,14,4030,14.59,15.1,2.742,1516,1139,0
