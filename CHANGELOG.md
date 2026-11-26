@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-11-26)
+- HDF5 verification is serialised across threads (h5py fails with "no VOL object wrap context" when several threads
+  read file-like TAR windows at once); parallel downloads are unaffected.
+- Container/cgroup memory: inactive page cache counts as available (a job that had just downloaded data looked out of memory).
+
 ## 0.1.1 (2026-11-26)
 - Worker sizing uses the CPUs and memory the job may actually use (affinity mask, PBS/SLURM variables, cgroup v1/v2
   limits), not the whole node; important on MetaCentrum and other shared HPC nodes.

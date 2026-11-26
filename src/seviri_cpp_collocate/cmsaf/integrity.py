@@ -20,6 +20,7 @@ Selectively retrieved member (justification: no per-member checksum is published
 from __future__ import annotations
 
 import hashlib
+import threading
 import zlib
 from pathlib import Path
 
@@ -54,11 +55,22 @@ def read_md5_list(path: str | Path) -> dict[str, str]:
     return out
 
 
+# h5py must not be driven from several threads at once when files are Python file-like objects (TAR windows): that
+# fails with "no VOL object wrap context". Downloads stay parallel; only the HDF5 verification is serialised.
+_H5_LOCK = threading.RLock()
+
+
 def verify_hdf5_chunks(fileobj_or_path, variables: list[str] | None = None) -> dict:
     """Inflate every stored chunk of the selected (default: all chunked) datasets and check length + Adler-32.
 
     Returns ``{"n_datasets", "n_chunks", "compressed_bytes"}``; raises ``ValueError`` on any failure.
+    Thread-safe (serialised with a process-wide lock).
     """
+    with _H5_LOCK:
+        return _verify_hdf5_chunks(fileobj_or_path, variables)
+
+
+def _verify_hdf5_chunks(fileobj_or_path, variables=None) -> dict:
     import h5py
 
     n_ds = n_ck = nbytes = 0

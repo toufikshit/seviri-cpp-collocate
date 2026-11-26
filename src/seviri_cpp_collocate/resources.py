@@ -64,13 +64,32 @@ def cgroup_cpu_limit(root=Path("/sys/fs/cgroup"), proc=Path("/proc/self/cgroup")
     return None if best is None else max(1, int(math.floor(best)))
 
 
+def _reclaimable(d: Path) -> int:
+    """Inactive page cache in the cgroup (freed by the kernel on demand; counted in memory.current)."""
+    stat = _read(d / "memory.stat")
+    if not stat:
+        return 0
+    vals = dict(l.split()[:2] for l in stat.splitlines() if len(l.split()) >= 2)
+    for k in ("inactive_file", "total_inactive_file"):
+        if k in vals:
+            try:
+                return int(vals[k])
+            except ValueError:
+                return 0
+    return 0
+
+
 def cgroup_memory_available(root=Path("/sys/fs/cgroup"), proc=Path("/proc/self/cgroup")):
+    """limit - working set, where working set = usage - inactive file cache (as container runtimes compute it).
+
+    Without the cache correction a job that has just downloaded or read many GB looks almost out of memory."""
     best = None
     for d in _cgroup_dirs(root, proc):
         lim = _read(d / "memory.max") or _read(d / "memory.limit_in_bytes")
         use = _read(d / "memory.current") or _read(d / "memory.usage_in_bytes")
         if lim and lim != "max" and int(lim) < 1 << 60:
-            free = int(lim) - (int(use) if use else 0)
+            working = max(0, (int(use) if use else 0) - _reclaimable(d))
+            free = int(lim) - working
             best = free if best is None else min(best, free)
     return best
 

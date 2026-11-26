@@ -51,3 +51,36 @@ def test_auto_workers_reports_sources():
     assert w["workers"] >= 1 and w["cpu_source"] and w["memory_source"]
     assert auto_workers(3, requested=8)["workers"] == 3
     _ = Path
+
+
+def test_page_cache_counts_as_available(tmp_path):
+    # 8 GiB limit, 7.9 GiB "used" of which 7 GiB is inactive file cache (just downloaded TARs) -> ~7.1 GiB available
+    root, proc = _cg_v2(tmp_path, mem_max=str(8 << 30), mem_cur=str(int(7.9 * 2**30)))
+    d = root / "pbs.service" / "job42"
+    (d / "memory.stat").write_text(f"anon {int(0.9 * 2**30)}\ninactive_file {7 << 30}\nactive_file 0\n")
+    avail = cgroup_memory_available(root, proc)
+    assert abs(avail / 2**30 - 7.1) < 0.01
+
+
+def test_concurrent_hdf5_verification_of_tar_windows(tmp_path):
+    """Several threads verifying members read through file-like TAR windows (as parallel downloads do)."""
+    import tarfile
+    from concurrent.futures import ThreadPoolExecutor
+    from seviri_cpp_collocate.cmsaf.integrity import verify_hdf5_chunks
+    from seviri_cpp_collocate.cmsaf.sources import local_source
+    from seviri_cpp_collocate.cmsaf.tar_index import walk_tar
+    from tests.conftest import write_scene
+    names = []
+    for i in range(4):
+        names.append(write_scene(tmp_path / f"CPPin2022011212{i:02d}00405SVMSGI1MD.nc", time=f"2022-01-12T12:{i:02d}:00"))
+    t = tmp_path / "x.tar"
+    with tarfile.open(t, "w") as tf:
+        for n in names:
+            tf.add(n, arcname=n.name)
+    members = list(walk_tar(local_source(t)))
+
+    def one(m):
+        return verify_hdf5_chunks(local_source(t).window(m.data_offset, m.size))["n_chunks"]
+    with ThreadPoolExecutor(4) as ex:
+        out = list(ex.map(one, members * 3))
+    assert out == [32] * 12

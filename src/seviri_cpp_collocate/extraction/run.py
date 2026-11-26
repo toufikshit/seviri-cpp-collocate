@@ -15,6 +15,7 @@ import pandas as pd
 import xarray as xr
 
 from .._version import __version__
+from ..cmsaf.integrity import _H5_LOCK
 from ..satellite.product_reader import Scene
 from . import engine
 from .assemble import cmls_dataset, points_dataset
@@ -154,7 +155,7 @@ def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame 
     # sampling density from the first scene's grid (pixel spacing at each link midpoint)
     state = dict(cfg=cfg, sample_sets={}, cth_source=cth_source)
     t_setup = time.time()
-    with Scene(scenes[0]) as s0:
+    with _H5_LOCK, Scene(scenes[0]) as s0:
         g = s0.grid
         if points is not None:
             state["sample_sets"]["points"] = point_samples(points)
@@ -198,7 +199,8 @@ def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame 
         engine.init_worker(state)
         for i, p in enumerate(todo, 1):
             try:
-                rec = _worker_task(p, str(out), digest)
+                with _H5_LOCK:
+                    rec = _worker_task(p, str(out), digest)
                 mem[rec["scene"]] = rec.pop("_payload")
             except Exception as e:  # noqa: BLE001
                 rec = dict(scene=Path(p).name, status=f"FAILED: {type(e).__name__}: {e}", digest=digest,
@@ -231,7 +233,8 @@ def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame 
                    failed=[r["scene"] for r in recs if not str(r.get("status")).startswith("ok")])
     summary["scenes_per_second"] = round(len(todo) / elapsed, 3) if elapsed > 0 and todo else None
     t_as = time.time()
-    summary.update(assemble_outputs(out, scenes, cfg, digest, points, cmls, cth_source, mem))
+    with _H5_LOCK:  # HDF5 in this thread; callers may verify downloads in other threads meanwhile
+        summary.update(assemble_outputs(out, scenes, cfg, digest, points, cmls, cth_source, mem))
     summary["assembly_seconds"] = round(time.time() - t_as, 2)
     (out / "run_summary.json").write_text(json.dumps(summary, indent=2, default=str))
     return summary
