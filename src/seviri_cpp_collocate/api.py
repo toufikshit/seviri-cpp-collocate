@@ -142,7 +142,8 @@ def extract(scenes, out_dir, points=None, cmls=None, parallax: str = "none", cth
     cmls   : CSV path or table with ``link_id, latitude_a, longitude_a, latitude_b, longitude_b`` (+ optional cols).
     parallax : 'none' (native pixels), 'cth' (CTH-based correction; needs ``cth_dir`` with CM SAF CTX files or a
                ``cth_source``), 'sensitivity' (pixels/classes for prescribed cloud-top heights; no CTH needed).
-    Writes ``points.nc`` / ``cmls.nc`` (and ``cml_profiles.parquet`` with ``profile=True``) into ``out_dir``.
+    Writes ``points.nc`` / ``cmls.nc`` (and ``cml_profiles.parquet`` with ``profile=True``; ``.csv.gz`` when no
+    parquet engine is installed) into ``out_dir``.
     Other keyword ``options`` set :class:`~seviri_cpp_collocate.extraction.engine.ExtractConfig` fields.
     """
     if parallax not in ("none", "cth", "sensitivity"):

@@ -123,3 +123,18 @@ def test_points_neighbourhood_and_flags(split_scene, grid, tmp_path):
     assert set(nb.tolist()) == {3, 9} and ds.nbr_n_classes.values[0, 0] == 2
     assert ds.position_uncertain.values.tolist() == [1, 0]
     assert ds.cph_ext.values[1, 0] == 3 and ds.nbr_same_class_fraction.values[1, 0] == pytest.approx(1.0)
+
+
+def test_profiles_without_parquet_engine(split_scene, grid, tmp_path, monkeypatch):
+    """A missing optional parquet engine must not fail scenes: profiles fall back to gzip CSV."""
+    from seviri_cpp_collocate.extraction import run as R
+    monkeypatch.setattr(R, "has_parquet", lambda: False)
+    lb = _boundary_lon(grid)
+    lo_a, la_a, _ = G.fwd(lb, 0.0, 270.0, 5000.0)
+    lo_b, la_b, _ = G.fwd(lb, 0.0, 90.0, 5000.0)
+    cm = pd.DataFrame(dict(link_id=["a"], latitude_a=[la_a], longitude_a=[lo_a], latitude_b=[la_b], longitude_b=[lo_b]))
+    s = run([split_scene], tmp_path / "o", cmls=cm, cfg=engine.ExtractConfig(cml_profile=True), workers=1,
+            log=lambda *a: None)
+    assert s["failed"] == [] and s["profiles_file"].endswith(".csv.gz")
+    prof = R.read_table(s["profiles_file"])
+    assert abs(prof.length_fraction.sum() - 1) < 1e-9 and set(prof.cph_ext.unique()) <= {3, 9}

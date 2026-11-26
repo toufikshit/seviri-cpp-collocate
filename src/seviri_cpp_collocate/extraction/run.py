@@ -78,7 +78,7 @@ def _worker_task(path: str, out_dir: str, digest: str):
         payload["cmls"] = ds
         if prof is not None:
             (parts / "profiles").mkdir(parents=True, exist_ok=True)
-            prof.to_parquet(parts / "profiles" / f"{stem}.parquet", index=False)
+            write_table(prof, parts / "profiles" / stem)  # .parquet, or .csv.gz without a parquet engine
     rec["seconds"] = round(time.time() - t0, 3)
     for k in ("product_version", "id", "platform_id", "CMSAF_L2_processor"):
         rec[k] = res["provenance"].get(k)
@@ -279,9 +279,41 @@ def assemble_outputs(out: Path, scenes, cfg, digest, points, cmls, cth_source, m
         res[f"{kind}_shape"] = {k: int(v) for k, v in ds.sizes.items()}
     prof_dir = out / "parts" / "profiles"
     if cfg.cml_profile and prof_dir.exists():
-        fs = [prof_dir / (s[:-3] + ".parquet") for s in man.scene]
-        fs = [f for f in fs if f.exists()]
+        fs = []
+        for s in man.scene:
+            for ext in (".parquet", ".csv.gz"):
+                f = prof_dir / (s[:-3] + ext)
+                if f.exists():
+                    fs.append(f)
+                    break
         if fs:
-            pd.concat([pd.read_parquet(f) for f in fs]).to_parquet(out / "cml_profiles.parquet", index=False)
-            res["profiles_file"] = str(out / "cml_profiles.parquet")
+            df = pd.concat([read_table(f) for f in fs])
+            res["profiles_file"] = str(write_table(df, out / "cml_profiles"))
     return res
+
+
+def has_parquet() -> bool:
+    for mod in ("pyarrow", "fastparquet"):
+        try:
+            __import__(mod)
+            return True
+        except ImportError:
+            pass
+    return False
+
+
+def write_table(df: pd.DataFrame, stem: Path) -> Path:
+    """Parquet when pyarrow/fastparquet is installed (extra ``[parquet]``), otherwise gzip CSV - never fail on it."""
+    if has_parquet():
+        p = stem.with_name(stem.name + ".parquet")
+        df.to_parquet(p, index=False)
+    else:
+        p = stem.with_name(stem.name + ".csv.gz")
+        df.to_csv(p, index=False)
+    return p
+
+
+def read_table(p: Path) -> pd.DataFrame:
+    if str(p).endswith(".parquet"):
+        return pd.read_parquet(p)
+    return pd.read_csv(p, parse_dates=["time"])

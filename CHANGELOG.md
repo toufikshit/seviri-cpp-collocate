@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 (2026-11-26)
+- CML profiles are written as gzip CSV when no parquet engine is installed, instead of failing every scene
+  (seen on a JupyterHub kernel without pyarrow).
+
 ## 0.1.2 (2026-11-26)
 - HDF5 verification is serialised across threads (h5py fails with "no VOL object wrap context" when several threads
   read file-like TAR windows at once); parallel downloads are unaffected.
