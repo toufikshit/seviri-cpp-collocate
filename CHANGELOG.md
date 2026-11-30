@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.2 (2026-11-30)
+- Final outputs are never lost on a failed or interrupted write. `points.nc` / `cmls.nc` are written to a temporary
+  file unique to the process, re-read in full and checked (time length = number of parts), and only then moved over
+  the previous file.
+- `extract(..., assemble=False)` / `run(..., assemble=False)` write per-scene parts only and leave the outputs
+  untouched. This is for callers that process an order batch by batch: before, every batch overwrote the outputs with
+  that batch's scenes alone until the final assembly.
+- `extraction.run.concat_parts`: parts are read in parallel worker processes straight into numpy arrays and joined
+  once per variable, with no `xr.concat`. Memory is about 1x the result instead of 2-3x. 1,500 parts were assembled
+  3.8x faster (86 s vs 325 s), with the same result as `xr.concat`; it falls back to `xr.concat` if parts differ.
+  `assemble_outputs` uses it (`workers=`, `log=`).
+
 ## 0.2.1 (2026-11-30)
 - `mtg_li.dsd.run_station`: every station gets its own HOME under the given folder. disdrodb rewrites
   `~/.config_disdrodb.yml` on every run and reads it on import. With one shared HOME, stations run in parallel could

@@ -96,10 +96,29 @@ def _int_fill(name: str):
     return None
 
 
-def _write(ds: xr.Dataset, path: Path):
-    """Write with compression; integer class codes keep their CM SAF fill (-1) as a CF _FillValue."""
+def _verify_nc(path: Path, n_time: int | None = None):
+    """Re-open a written file and read every variable completely; check the time length. Raises on any problem."""
+    import h5py
+    with _H5_LOCK, h5py.File(path, "r") as f:
+        def rd(_n, o):
+            if isinstance(o, h5py.Dataset):
+                o[()]
+        f.visititems(rd)
+        if n_time is not None:
+            nt = f["time"].shape[0] if "time" in f else None
+            if nt != n_time:
+                raise IOError(f"{path.name}: {nt} time steps written, {n_time} expected")
+
+
+def _write(ds: xr.Dataset, path: Path, verify: bool = False):
+    """Write with compression; integer class codes keep their CM SAF fill (-1) as a CF _FillValue.
+
+    Written to a temporary file unique to this process, then moved over ``path`` with ``os.replace``: an existing
+    ``path`` stays intact until the new file is complete (and, with ``verify``, re-read in full and its time length
+    checked).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.nc")
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.nc")
     enc = {}
     for v in list(ds.data_vars) + list(ds.coords):
         da = ds[v]
@@ -114,7 +133,13 @@ def _write(ds: xr.Dataset, path: Path):
             enc[v] = e
         elif da.dtype.kind == "M":
             enc[v] = {"units": "milliseconds since 1970-01-01 00:00:00", "dtype": "int64", "_FillValue": np.iinfo(np.int64).min}
-    ds.to_netcdf(tmp, encoding=enc, engine=NC_ENGINE)
+    try:
+        ds.to_netcdf(tmp, encoding=enc, engine=NC_ENGINE)
+        if verify:
+            _verify_nc(tmp, int(ds.sizes["time"]) if "time" in ds.sizes else None)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     os.replace(tmp, path)
 
 
@@ -134,8 +159,12 @@ def _local(i, total, rec, log):
 
 def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame | None = None,
         cfg: engine.ExtractConfig | None = None, cth_source=None, workers="auto", resume: bool = True,
-        log=print) -> dict:
-    """Extract all targets from all scenes. Returns a summary dict (paths of the assembled outputs, timings)."""
+        log=print, assemble: bool = True) -> dict:
+    """Extract all targets from all scenes. Returns a summary dict (paths of the assembled outputs, timings).
+
+    ``assemble=False``: write the per-scene parts only and leave ``points.nc`` / ``cmls.nc`` untouched (for callers
+    that process an order batch by batch and assemble all batches once at the end).
+    """
     cfg = cfg or engine.ExtractConfig()
     if points is not None and "position_uncertain" not in points.columns:
         points = points_frame(points)
@@ -232,16 +261,101 @@ def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame 
                    setup_seconds=round(t0 - t_setup, 2), workers=wk, n_samples=int(n_samp), digest=digest,
                    failed=[r["scene"] for r in recs if not str(r.get("status")).startswith("ok")])
     summary["scenes_per_second"] = round(len(todo) / elapsed, 3) if elapsed > 0 and todo else None
+    if not assemble:
+        summary["assembled"] = False
+        return summary
     t_as = time.time()
     with _H5_LOCK:  # HDF5 in this thread; callers may verify downloads in other threads meanwhile
-        summary.update(assemble_outputs(out, scenes, cfg, digest, points, cmls, cth_source, mem))
+        summary.update(assemble_outputs(out, scenes, cfg, digest, points, cmls, cth_source, mem, workers=1))
     summary["assembly_seconds"] = round(time.time() - t_as, 2)
     (out / "run_summary.json").write_text(json.dumps(summary, indent=2, default=str))
     return summary
 
 
-def assemble_outputs(out: Path, scenes, cfg, digest, points, cmls, cth_source, mem=None) -> dict:
-    """Concatenate the per-scene parts (only those of this configuration) into points.nc / cmls.nc."""
+class _ShapeMismatch(Exception):
+    pass
+
+
+def _time_vars(ds: xr.Dataset) -> list:
+    return [v for v in ds.variables if "time" in ds[v].dims]
+
+
+def _read_into(sources, names, layout) -> dict:
+    """Load parts (paths or Datasets) and return {var: array joined along time}; raises _ShapeMismatch."""
+    acc = {n: [] for n in names}
+    for s in sources:
+        d = s if isinstance(s, xr.Dataset) else load_part(s)
+        for n in names:
+            if n not in d.variables:
+                raise _ShapeMismatch(f"{n} missing")
+            a = d[n].values
+            ax, rest = layout[n]
+            if d[n].dims != layout[n + "@dims"] or tuple(np.delete(a.shape, ax)) != rest:
+                raise _ShapeMismatch(f"{n} {d[n].dims} {a.shape}")
+            acc[n].append(a)
+    return {n: np.concatenate(v, axis=layout[n][0]) for n, v in acc.items()}
+
+
+def _read_block(paths, names, layout):  # worker process entry point
+    return _read_into(paths, names, layout)
+
+
+def concat_parts(sources, workers="auto", log=None) -> xr.Dataset:
+    """Concatenate per-scene parts (paths or in-memory Datasets) along time, as
+    ``xr.concat(..., data_vars="minimal", coords="minimal", compat="override", join="override")`` does.
+
+    Time-dependent variables are read into numpy blocks (in parallel worker processes when ``workers`` allows) and
+    joined once per variable, so memory is about the size of the result; variables without a time dimension come
+    from the first part. If the parts differ in variables or shapes, it falls back to ``xr.concat``.
+    """
+    first = sources[0] if isinstance(sources[0], xr.Dataset) else load_part(sources[0])
+    names = _time_vars(first)
+    layout = {}
+    for n in names:
+        ax = first[n].get_axis_num("time")
+        layout[n] = (ax, tuple(np.delete(first[n].shape, ax)))
+        layout[n + "@dims"] = first[n].dims
+    nw = 1 if workers == 1 else auto_workers(len(sources), 500, workers)["workers"]
+    bs = max(1, -(-len(sources) // max(1, nw * 4)))
+    blocks = [sources[i:i + bs] for i in range(0, len(sources), bs)]
+    try:
+        if nw == 1 or any(isinstance(s, xr.Dataset) for s in sources):
+            results = [_read_into(b, names, layout) for b in blocks]
+        else:
+            import multiprocessing as mp
+            ctx = mp.get_context("forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn")
+            results = [None] * len(blocks)
+            with ProcessPoolExecutor(nw, mp_context=ctx) as ex:
+                futs = {ex.submit(_read_block, [str(p) for p in b], names, layout): k for k, b in enumerate(blocks)}
+                for j, f in enumerate(as_completed(futs), 1):
+                    results[futs[f]] = f.result()
+                    if log and (j % max(1, len(blocks) // 5) == 0 or j == len(blocks)):
+                        log(f"  read {j}/{len(blocks)} blocks of parts ({nw} processes)")
+    except _ShapeMismatch as e:
+        if log:
+            log(f"  parts differ ({e}); falling back to xr.concat")
+        dss = [s if isinstance(s, xr.Dataset) else load_part(s) for s in sources]
+        return xr.concat(dss, dim="time", data_vars="minimal", coords="minimal", compat="override", join="override")
+    new = {}
+    for n in names:
+        arr = np.concatenate([r.pop(n) for r in results], axis=layout[n][0])
+        v = xr.Variable(first[n].dims, arr, attrs=dict(first[n].attrs))
+        v.encoding = dict(first[n].encoding)
+        new[n] = v
+    ds = first.drop_vars(names)
+    ds = ds.assign_coords({n: v for n, v in new.items() if n in first.coords})
+    ds = ds.assign({n: v for n, v in new.items() if n not in first.coords})
+    ds.attrs = dict(first.attrs)
+    return ds[[v for v in first.data_vars]]
+
+
+def assemble_outputs(out: Path, scenes, cfg, digest, points, cmls, cth_source, mem=None, workers="auto",
+                     log=None) -> dict:
+    """Concatenate the per-scene parts (only those of this configuration) into points.nc / cmls.nc.
+
+    Each output is written to a temporary file, re-read in full and checked (time length = number of parts), and only
+    then moved over the existing file: a failed or interrupted assembly never removes or truncates a previous output.
+    """
     man = pd.read_csv(out / "parts" / "manifest.csv", dtype=str).reindex(columns=RUN_MANIFEST_COLS)
     man = man[(man.status == "ok") & (man.digest == digest)].drop_duplicates("scene", keep="last")
     if man.empty:
@@ -259,22 +373,28 @@ def assemble_outputs(out: Path, scenes, cfg, digest, points, cmls, cth_source, m
         if df is None:
             continue
         mem = mem or {}
-        dss = []
+        srcs = []
         for sc in man.scene:
             if kind in mem.get(sc, {}):
-                dss.append(mem[sc][kind])
+                srcs.append(mem[sc][kind])
             else:
                 f = out / "parts" / kind / (sc[:-3] + ".nc")
                 if f.exists():
-                    dss.append(load_part(f))
-        if not dss:
+                    srcs.append(f)
+        if not srcs:
             continue
-        ds = xr.concat(dss, dim="time", data_vars="minimal", coords="minimal", compat="override", join="override")
-        ds = ds.sortby("time")
+        t0 = time.time()
+        ds = concat_parts(srcs, workers=workers, log=log)
+        if not pd.Index(ds.time.values).is_monotonic_increasing:
+            ds = ds.sortby("time")
         ds.attrs.update(prov)
         ds.attrs["title"] = f"CM SAF SEVIRI CPP collocated at {'point sites' if kind == 'points' else 'CML paths'}"
         p = out / f"{kind}.nc"
-        _write(ds, p)
+        t1 = time.time()
+        _write(ds, p, verify=True)
+        if log:
+            log(f"  {p}: {dict(ds.sizes)} from {len(srcs)} parts (read {t1 - t0:.0f} s, "
+                f"write+verify {time.time() - t1:.0f} s)")
         res[f"{kind}_file"] = str(p)
         res[f"{kind}_shape"] = {k: int(v) for k, v in ds.sizes.items()}
     prof_dir = out / "parts" / "profiles"

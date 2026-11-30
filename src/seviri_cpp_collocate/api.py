@@ -134,7 +134,7 @@ def _targets(points, cmls):
 
 def extract(scenes, out_dir, points=None, cmls=None, parallax: str = "none", cth_dir=None, cth_source=None,
             variables=DEFAULT_VARIABLES, neighbourhood: bool = False, profile: bool = False, workers="auto",
-            resume: bool = True, log=print, **options) -> dict:
+            resume: bool = True, log=print, assemble: bool = True, **options) -> dict:
     """Extract CPP values at point sites and/or along CML paths from many scenes.
 
     scenes : directory, glob pattern or list of CM SAF CPP NetCDF files.
@@ -144,6 +144,7 @@ def extract(scenes, out_dir, points=None, cmls=None, parallax: str = "none", cth
                ``cth_source``), 'sensitivity' (pixels/classes for prescribed cloud-top heights; no CTH needed).
     Writes ``points.nc`` / ``cmls.nc`` (and ``cml_profiles.parquet`` with ``profile=True``; ``.csv.gz`` when no
     parquet engine is installed) into ``out_dir``.
+    ``assemble=False`` writes only the per-scene parts (``parts/``) and leaves existing outputs untouched.
     Other keyword ``options`` set :class:`~seviri_cpp_collocate.extraction.engine.ExtractConfig` fields.
     """
     if parallax not in ("none", "cth", "sensitivity"):
@@ -154,7 +155,7 @@ def extract(scenes, out_dir, points=None, cmls=None, parallax: str = "none", cth
     src = cth_source
     if src is None and cth_dir is not None:
         src = CTHDirectory(cth_dir, reference=cfg.cth_reference)
-    return run(_scene_list(scenes), out_dir, P, C, cfg, src, workers, resume, log)
+    return run(_scene_list(scenes), out_dir, P, C, cfg, src, workers, resume, log, assemble=assemble)
 
 
 # =================================================================================================== inspect
