@@ -33,8 +33,9 @@ dependencies = [
 plot = ["matplotlib>=3.7"]
 parquet = ["pyarrow>=12"]
 satpy = ["satpy>=0.50", "pyresample>=1.27", "dask"]
+li = ["eumdac>=2.2"]
 test = ["pytest>=7", "matplotlib>=3.7", "pyarrow>=12"]
-all = ["matplotlib>=3.7", "pyarrow>=12", "satpy>=0.50", "pyresample>=1.27", "dask"]
+all = ["matplotlib>=3.7", "pyarrow>=12", "satpy>=0.50", "pyresample>=1.27", "dask", "eumdac>=2.2"]
 
 [project.scripts]
 cmsaf-cpp = "seviri_cpp_collocate.cli:main"
@@ -56,3 +57,4 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = ["integration: needs genuine CM SAF scenes (SCC_SCENE_DIR) and optionally the aux file (SCC_AUX_FILE)",
            "network: needs access to a live CM SAF order (SCC_ORDER)"]
+

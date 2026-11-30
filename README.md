@@ -176,6 +176,54 @@ pixels are red.
 **Limitation:** the `cth` parallax mode is validated geometrically and on synthetic clouds. It has not yet been
 validated on genuine CM SAF CTH, because the CPP order contains none.
 
+## MTG Lightning Imager at sites, merged with 1-min DSD (`mtg_li`, since 0.2.0)
+
+```bash
+pip install "seviri-cpp-collocate[li,parquet] @ git+https://github.com/toufikshit/seviri-cpp-collocate"
+```
+
+`seviri_cpp_collocate.mtg_li` downloads **MTG LI-2-LFL (Lightning Flashes, EO:EUM:DAT:0691)** from the EUMETSAT Data
+Store. Downloads are MD5-checked, and only the BODY netCDF of each 10-min product (about 300 KB) is kept. The module
+then computes per-minute flash features at point sites and merges them with 1-min DISDRODB L2E.
+
+**Why LFL.** It gives one record per flash: time in ms, position, radiance, duration, footprint, and group/event
+counts. That allows exact 1-min bins and counts within any radius, from the smallest files of all LI products. The
+accumulated products (AF/AFA/AFR) are 30-s, 2-km grids derived from the same flashes, and LGR/LEF are 5–12× larger.
+
+**Features per minute.** Minute *t* holds *t* ≤ flash time < *t* + 60 s (UTC), the interval-start labels DISDRODB uses.
+
+| variable | meaning |
+|---|---|
+| `li_n_flash_r{5,10,20,30,50}km` | flashes within the radius, without those flagged low-confidence |
+| `li_n_flash_all_r*km` | all flashes; homogeneous over the whole record |
+| `li_n_flash_noconf_r50km` | flashes without a confidence value |
+| `li_nearest_flash_km` | distance to the nearest flash |
+| `li_radiance_sum`, `li_footprint_px_sum`, `li_groups_sum`, `li_duration_ms_max` (within 20 km) | flash properties |
+| `*_pm1min` | counts over [t − 1, t + 2) min, robust to a ±1-min label offset |
+| `li_coverage` | fraction of the minute with LI data; 0 means the features are NaN, not 0 |
+| `li_l1b_warning` | L1b warning flag |
+
+**Flash quality.** `flash_filter_confidence`: 0 = high confidence of a true flash, 1 = low (LI L2 Format
+Specification, EUM/MTG/SPE/10/0452). **LFL files from 2024 carry no confidence value (all fill).** Those flashes are
+kept, and counted in `li_n_flash_noconf_r50km`.
+
+**DSD.** `mtg_li.dsd` runs a pinned disdrodb (default 0.5.2) in its own virtual environment, with an isolated config
+folder. For each station it runs download → L0 → L1 → L2E at 1 min, and skips raw files dated before the LI period.
+The station metadata (private copy) is made valid for the pinned version, and every change is logged. Rain days use
+L2E `R` at the theoretical fall velocity.
+
+**Credentials.** The EUMETSAT API key and secret come from arguments, from `EUMETSAT_CONSUMER_KEY` /
+`EUMETSAT_CONSUMER_SECRET`, or from `~/.eumdac/credentials` (`key,secret`). They are never printed or written.
+
+```python
+from seviri_cpp_collocate import mtg_li
+from seviri_cpp_collocate.mtg_li import pipeline
+tok = mtg_li.token()
+status = pipeline.run_li(tok, sites, {"SITE": rain_days}, "li_raw", "li_parts")   # sites: site_id, latitude, longitude
+li = pipeline.assemble_site("li_parts", "SITE")
+pipeline.merge_and_write(l2e_1min, li, "out", "SITE")     # -> SITE__DSD_LI_1MIN.nc (+ .parquet)
+```
+
 ## Licence and attribution
 
 The code is under BSD-3-Clause. This package distributes **no CM SAF data**, except a 3712-value scan-time table

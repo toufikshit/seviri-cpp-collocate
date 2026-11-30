@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 (2026-11-30)
+- New `mtg_li` module: MTG Lightning Imager LI-2-LFL flashes from the EUMETSAT Data Store (MD5-verified, resumable,
+  day-by-day) and per-minute flash features at point sites, merged with 1-min DISDRODB L2E. The features are counts
+  within radii (confidence-filtered and all), nearest flash, radiance/footprint/groups/duration, ±1-min window counts,
+  LI coverage and L1b warnings.
+- Flashes without a `flash_filter_confidence` value are kept and counted separately. In 2024 this field is all fill;
+  dropping those flashes would remove every 2024 flash.
+- `mtg_li.dsd`: runs a pinned disdrodb (0.5.2) in its own venv and HOME: download → L0 → L1 → L2E 1MIN. It prunes raw
+  files dated before a cut-off and makes the station metadata valid for the pinned version.
+- New extra `[li]` (eumdac).
+
 ## 0.1.3 (2026-11-26)
 - CML profiles are written as gzip CSV when no parquet engine is installed, instead of failing every scene
   (seen on a JupyterHub kernel without pyarrow).
