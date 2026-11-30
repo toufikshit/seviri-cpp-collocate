@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 (2026-11-30)
+- `mtg_li.dsd.run_station`: every station gets its own HOME under the given folder. disdrodb rewrites
+  `~/.config_disdrodb.yml` on every run and reads it on import. With one shared HOME, stations run in parallel could
+  read another station's half-written file and fail with `AttributeError: 'NoneType' object has no attribute 'items'`.
+  Seen on MetaCentrum (ITALY/GID/TC-MI3) and reproduced: 1 of 180 parallel config rewrites failed with a shared HOME,
+  0 of 180 with separate HOMEs.
+- A station with products from an earlier attempt but no L2E 1MIN is reprocessed with `force=True`, because disdrodb
+  refuses existing product folders otherwise. Raw data are kept.
+- The log line for the metadata archive shows the git commit; it showed `?` before.
+
 ## 0.2.0 (2026-11-30)
 - New `mtg_li` module: MTG Lightning Imager LI-2-LFL flashes from the EUMETSAT Data Store (MD5-verified, resumable,
   day-by-day) and per-minute flash features at point sites, merged with 1-min DISDRODB L2E. The features are counts

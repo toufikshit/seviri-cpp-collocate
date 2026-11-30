@@ -189,3 +189,26 @@ def test_genuine_lfl_file(tmp_path):
     d = mtg_li.haversine_km(sites.latitude[0], sites.longitude[0], df.lat.to_numpy(), df.lon.to_numpy())
     assert float(ds.li_n_flash_all_r50km.sum()) == int((d <= 50).sum())
     assert float(ds.li_n_flash_r10km.sum()) == int(((d <= 10) & (df.confidence <= 0.5)).sum())
+
+
+def test_run_station_home_per_station_and_retry_force(monkeypatch, tmp_path):
+    """Parallel stations must not share HOME (disdrodb rewrites ~/.config_disdrodb.yml); partial products -> force."""
+    import json
+    import subprocess
+
+    from seviri_cpp_collocate.mtg_li import dsd
+
+    calls = []
+
+    def fake_run(cmd, env=None, **kw):
+        calls.append((env["HOME"], json.loads(cmd[-1])))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(dsd.subprocess, "run", fake_run)
+    arch = tmp_path / "DISDRODB"
+    (arch / "V0/ITALY/GID/L0A/TC-MI3").mkdir(parents=True)          # left over from a failed attempt
+    for st in ("TC-NI", "TC-MI3"):
+        dsd.run_station("py", str(tmp_path / "home"), str(arch), "meta", "prod", "ITALY", "GID", st)
+    (h1, c1), (h2, c2) = calls
+    assert h1 != h2 and Path(h1).parent == Path(h2).parent == tmp_path / "home"
+    assert c1["force"] is False and c2["force"] is True

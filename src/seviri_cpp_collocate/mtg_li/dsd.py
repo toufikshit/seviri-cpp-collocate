@@ -122,7 +122,8 @@ def ensure_metadata_archive(dest, ref: str | None = None, log=print) -> str:
     head = ""
     if (dest / ".git").exists() and shutil.which("git"):
         head = subprocess.run(["git", "-C", str(dest), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-    log(f"DISDRODB metadata archive {dest} at {head or (dest / 'SOURCE.txt').read_text().strip() if (dest / 'SOURCE.txt').exists() else '?'}")
+    src = head or ((dest / "SOURCE.txt").read_text().strip() if (dest / "SOURCE.txt").exists() else "?")
+    log(f"DISDRODB metadata archive {dest} at {src}")
     return str(dest / "DISDRODB")
 
 
@@ -144,8 +145,19 @@ def write_products_config(python: str, dest, resolutions=("1MIN",)) -> str:
 def run_station(python: str, home: str, data_archive_dir: str, metadata_archive_dir: str, products_configs_dir: str,
                 data_source: str, campaign_name: str, station_name: str, prune_before: str | None = None,
                 parallel: bool = False, force: bool = False, log_file=None, timeout: int | None = None) -> dict:
-    """Run download -> L0 -> L1 -> L2E (1MIN) for one station in the disdrodb environment. Returns status/stages."""
-    Path(home).mkdir(parents=True, exist_ok=True)
+    """Run download -> L0 -> L1 -> L2E (1MIN) for one station in the disdrodb environment. Returns status/stages.
+
+    ``home`` is a parent folder: each station gets its own HOME below it. disdrodb rewrites ``~/.config_disdrodb.yml``
+    in ``define_configs`` and reads it on ``import disdrodb``; with a shared HOME, stations run in parallel read each
+    other's half-written file (``AttributeError: 'NoneType' object has no attribute 'items'``).
+    A station with products from an earlier, failed attempt but no L2E 1MIN is reprocessed with ``force=True``
+    (disdrodb refuses existing product folders otherwise); raw data are never deleted by this.
+    """
+    home = Path(home) / f"{data_source}__{campaign_name}__{station_name}"
+    home.mkdir(parents=True, exist_ok=True)
+    partial = list(Path(data_archive_dir).glob(f"V*/{data_source}/{campaign_name}/*/{station_name}"))
+    if partial and not l2e_1min_files(data_archive_dir, data_source, campaign_name, station_name):
+        force = True
     cfg = dict(data_archive_dir=str(data_archive_dir), metadata_archive_dir=str(metadata_archive_dir),
                products_configs_dir=str(products_configs_dir), data_source=data_source, campaign_name=campaign_name,
                station_name=station_name, prune_before=prune_before, parallel=parallel, force=force)
