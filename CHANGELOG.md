@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.0 (2026-12-08)
+- New `parallax_pipeline`: CPP and CTX (cloud-top height) orders end to end with `parallax="cth"`. It downloads every
+  ready TAR and keeps it (raw data are never deleted), pairs CPP and CTX scenes by nominal time, waits for the CTX
+  order of a day before processing it, records scenes without CTX in `missing_ctx.csv`, overlaps downloads with
+  processing and batches several TARs per extraction call so every CPU is busy. `assemble` and `table` give the
+  corrected and uncorrected classes side by side.
+- Members are unpacked and verified in parallel worker processes (48 on MetaCentrum: 200 scenes in 68 s, before 49
+  scenes in 629 s). The workers call the importable `cmsaf.download.extract_members_from_tar`, so they also work when
+  the module is loaded from a file. `wait_for_orders` re-lists the server until every order is ready; with
+  `download=False` processing runs as its own job and follows another process's downloads.
+- `table(points_nc, rows, keep_all=True)` keeps every site and 15-minute step and marks the rain steps in `in_rows`
+  (default: only the rain steps).
+- Integration test `tests/integration/test_parallax_pipeline.py` (genuine CPP scenes, synthetic CTX): pairing,
+  waiting, missing-CTX record, shift about 10 km x tan(VZA) for a 10 km deck, uncorrected class equal to a plain
+  native run, raw TARs kept, re-run does nothing.
+
 ## 0.2.2 (2026-11-30)
 - Final outputs are never lost on a failed or interrupted write. `points.nc` / `cmls.nc` are written to a temporary
   file unique to the process, re-read in full and checked (time length = number of parts), and only then moved over

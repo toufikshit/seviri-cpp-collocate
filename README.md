@@ -135,6 +135,26 @@ Choose with `parallax="none" | "cth" | "sensitivity"`.
 - **`sensitivity`** reports the classes at the pixels that would carry a cloud top at prescribed heights (default
   0–14 km). It needs no CTH.
 
+### CPP + CTX orders with the parallax correction (`parallax_pipeline`, since 0.3.0)
+
+CTX (cloud-top height) is a separate CM SAF order. `parallax_pipeline.run` takes a table of orders
+(`order_id, product (CPP|CTX), begin, end`) and:
+
+1. downloads every TAR of every ready order into `raw_dir/<ORDER>/` (verified; **raw TARs are never deleted**;
+   orders not ready yet are skipped and picked up on the next run);
+2. pairs each CPP scene with the CTX scene of the same time;
+3. processes a CPP TAR when all its scenes have CTX, or when the CTX orders for its days are complete (scenes still
+   without CTX go to `missing_ctx.csv`), on all CPUs, several TARs per call;
+4. `parallax_pipeline.assemble` builds `parallax_cth/points.nc`; `parallax_pipeline.table` gives one row per site and
+   scene with `cph_ext` (corrected), `cph_ext_native` (uncorrected), `parallax_status`, `cth_m`, `parallax_shift_km`.
+
+```python
+from seviri_cpp_collocate import parallax_pipeline as pp
+from seviri_cpp_collocate.cmsaf.auth import make_session
+pp.run("orders.csv", "points.csv", raw_dir="raw", results_dir="results", session=make_session(pool=40))
+pp.assemble("points.csv", "results")
+```
+
 [docs/METHODS.md](docs/METHODS.md) describes the algorithm and its uncertainty budget.
 [docs/VALIDATION.md](docs/VALIDATION.md) gives the evidence.
 

@@ -1,0 +1,167 @@
+"""End-to-end test of parallax_pipeline on genuine CPP scenes with synthetic CTX files (CTX is a separate order).
+
+Two CPP scenes are packed in one TAR, the CTX TAR holds a uniform 10 km cloud-top deck for the first scene only.
+Checks: pairing by nominal time, the scene without CTX is recorded (not extracted) once the CTX order is complete,
+the corrected pixel moves by about 10 km x tan(VZA), the uncorrected class equals the native-pixel class of a
+plain ``parallax='none'`` run, raw TARs are kept, and a re-run does nothing.
+"""
+import os
+import shutil
+import tarfile
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pandas as pd
+import pytest
+
+import seviri_cpp_collocate as scc
+from seviri_cpp_collocate import parallax_pipeline as pp
+from seviri_cpp_collocate.cmsaf.download import append_manifest
+
+SCENE_DIR = os.environ.get("SCC_SCENE_DIR")
+pytestmark = [pytest.mark.integration, pytest.mark.skipif(not SCENE_DIR, reason="SCC_SCENE_DIR not set")]
+SITES = pd.DataFrame(dict(site_id=["Ljubljana", "Payerne", "Niamey", "Manaus"], latitude=[46.05, 46.81, 13.5, -3.2],
+                          longitude=[14.5, 6.94, 2.1, -60.6]))
+
+
+def _fake_ctx(cpp: Path, dest: Path, value: float) -> Path:
+    p = dest / cpp.name.replace("CPPin", "CTXin")
+    shutil.copy2(cpp, p)
+    with h5py.File(p, "r+") as h:
+        shape = h["cph_ext"].shape
+        d = h.create_dataset("cth", data=np.full(shape, value, np.float32), chunks=(1, 928, 928), compression="gzip")
+        d.attrs["units"] = np.bytes_("m")
+        d.attrs["_FillValue"] = np.float32(-1.0)
+    return p
+
+
+def _tar(order_dir: Path, name: str, files):
+    order_dir.mkdir(parents=True, exist_ok=True)
+    t = order_dir / name
+    with tarfile.open(t, "w", format=tarfile.USTAR_FORMAT) as tf:
+        for f in files:
+            tf.add(f, arcname=f"{order_dir.name}/{f.name}")
+    append_manifest(order_dir, [dict(file=name, kind="tar", tar=name, size_bytes=t.stat().st_size, status="ok")])
+    pd.DataFrame([dict(tar=name, size_bytes=t.stat().st_size)]).to_csv(order_dir / "tars.csv", index=False)
+
+
+def test_pipeline(tmp_path):
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:2]
+    assert len(scenes) == 2
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes)
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(scenes[0], cdir, 10000.0)])
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert s["scenes_processed"] == 1 and s["processed_tars_total"] == 1
+    miss = pd.read_csv(res / "missing_ctx.csv")
+    assert list(miss.basename) == [scenes[1].name]
+    assert (raw / "ORDCPP" / "ORDCPP_1.tar").exists() and (raw / "ORDCTX" / "ORDCTX_1.tar").exists()
+    r = pp.assemble(SITES, res, workers=1, log=None)
+    assert r["n_scenes"] == 1
+    df = pp.table(r["points_file"])
+    # rows filter vs keep_all flag: one rain step at Niamey
+    one = pd.DataFrame(dict(site_id=["Niamey"], slot_utc=[df.slot_utc.iloc[0]]))
+    assert len(pp.table(r["points_file"], rows=one)) == 1
+    flagged = pp.table(r["points_file"], rows=one, keep_all=True)
+    assert len(flagged) == len(df) and flagged.in_rows.sum() == 1
+    assert flagged.loc[flagged.in_rows, "site_id"].tolist() == ["Niamey"]
+    # uniform 10 km deck: every site is corrected, shift ~ 10 km x tan(VZA)
+    assert (df.parallax_status == 1).all(), df
+    rule = 10.0 * np.tan(np.radians(df.vza.astype(float)))
+    assert np.allclose(df.parallax_shift_km, rule, rtol=0.25, atol=3.5), df[["site_id", "parallax_shift_km", "vza"]]
+    # uncorrected class == plain native run
+    nat = scc.extract([str(scenes[0])], tmp_path / "native", points=SITES, workers=1, log=lambda *a: None)
+    import xarray as xr
+    with xr.open_dataset(tmp_path / "native" / "points.nc", mask_and_scale=False) as d:
+        native = dict(zip(d.site_id.values, d.cph_ext.values[:, 0]))
+    assert all(int(native[k]) == int(v) for k, v in zip(df.site_id, df.cph_ext_native)), (native, df)
+    # re-run: nothing to do, raw kept
+    s2 = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert s2["scenes_processed"] == 0 and s2["processed_tars_total"] == 1
+    assert not any((tmp_path / "scratch" / "cpp_parallax").iterdir())
+
+
+def test_waits_for_ctx_order(tmp_path):
+    """Without a complete CTX order covering the day, the CPP TAR waits (not processed, not recorded)."""
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:1]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes)
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert s["scenes_processed"] == 0 and s["waiting_for_ctx"] == ["ORDCPP/ORDCPP_1.tar"]
+
+
+def test_new_orders_while_running(tmp_path, monkeypatch):
+    """wait_for_orders: the CTX order is not on the server at the first listing and appears later; the same run
+    downloads it and then processes the CPP TAR (no second run needed)."""
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:1]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    server = tmp_path / "server"
+    _tar(server / "ORDCPP", "ORDCPP_1.tar", scenes)
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(server / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(scenes[0], cdir, 10000.0)])
+    calls = {"n": 0}
+
+    def list_order(order, session=None):
+        calls["n"] += 1
+        if order == "ORDCTX" and calls["n"] < 5:          # not ready at the first listing
+            raise IOError("HTTP 404")
+        t = server / order / f"{order}_1.tar"
+        return pd.DataFrame([dict(tar=t.name, size_bytes=t.stat().st_size)])
+
+    def download_tar(session, url, dest, workers=8, verify_members=True):
+        order, name = url.rstrip("/").split("/")[-2:]
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(server / order / name, dest / name)
+        size = (dest / name).stat().st_size
+        append_manifest(dest, [dict(file=name, kind="tar", tar=name, size_bytes=size, status="ok")])
+        return dict(status="ok", size_bytes=size, md5="x")
+
+    monkeypatch.setattr(pp._orders, "list_order", list_order)
+    monkeypatch.setattr(pp._orders, "order_url", lambda o: f"https://example.invalid/data/{o}/")
+    monkeypatch.setattr(pp, "download_tar", download_tar)
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", session=object(), workers=1,
+               wait_for_orders=True, relist_minutes=0.01, max_wait_hours=0.05, log=None)
+    assert s["downloaded"] == 2 and s["scenes_processed"] == 1 and s["processed_tars_total"] == 1, s
+    assert (raw / "ORDCTX" / "ORDCTX_1.tar").exists() and (raw / "ORDCPP" / "ORDCPP_1.tar").exists()
+
+
+def test_process_only_follows_downloads(tmp_path):
+    """download=False + wait_for_orders: processing runs as its own process and picks up a CTX order that another
+    process downloads later (here: copied in by a thread after a few seconds)."""
+    import threading
+    import time
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:2]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes)
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    staged = tmp_path / "staged"
+    _tar(staged / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(s, cdir, 9000.0) for s in scenes])
+
+    def arrive():
+        time.sleep(3)
+        shutil.copytree(staged / "ORDCTX", raw / "ORDCTX")
+    threading.Thread(target=arrive, daemon=True).start()
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=2,
+               wait_for_orders=True, relist_minutes=0.02, max_wait_hours=0.05, log=None)
+    assert s["scenes_processed"] == 2 and s["processed_tars_total"] == 1 and not s["waiting_for_ctx"], s
