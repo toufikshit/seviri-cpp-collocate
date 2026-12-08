@@ -291,7 +291,8 @@ def _lock(path: Path):
 def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None, tar_parallel: int = 4,
         connections: int = 8, workers="auto", download: bool = True, process: bool = True,
         scenes_per_batch=None, cth_variable: str = "cth", wait_for_orders: bool = False,
-        relist_minutes: float = 20.0, max_wait_hours: float = 72.0, log=print, **extract_kw) -> dict:
+        relist_minutes: float = 20.0, max_wait_hours: float = 72.0, keep_waiting: bool = False, log=print,
+        **extract_kw) -> dict:
     """Download (keep raw) and process CPP+CTX orders with the CTH parallax correction. See the module docstring.
 
     ``points``: CSV or table ``site_id, latitude, longitude[, altitude_m]``. ``scenes_per_batch``: CPP scenes per
@@ -300,6 +301,8 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
     and downloaded (at most ``max_wait_hours``). With ``download=False`` it keeps watching the raw folder instead
     and processes TARs as other runs download them. One downloading and one processing run at a time per results
     folder (lock files), so downloads (needs the CM SAF login) and processing (no login) can run as two processes.
+    The order file is read again whenever it changes. ``keep_waiting=True`` (with ``wait_for_orders``): do not stop
+    when every order is done; keep waiting for orders added to the file until ``max_wait_hours``.
     Extra keywords go to ExtractConfig.
     """
     raw, results = Path(raw_dir), Path(results_dir)
@@ -313,6 +316,24 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
     if process:
         _lock(results / ".parallax_process.lock")
     ot = read_orders(orders_csv)
+    # the order file is read again when it changes, so orders added while the run goes on are picked up
+    src = Path(orders_csv) if isinstance(orders_csv, (str, Path)) else None
+    seen = {"mtime": src.stat().st_mtime if src else None}
+
+    def orders_now():
+        nonlocal ot
+        if src is not None:
+            try:
+                mt = src.stat().st_mtime
+                if mt != seen["mtime"]:
+                    new = read_orders(src)
+                    added = sorted(set(new.order_id) - set(ot.order_id))
+                    ot, seen["mtime"] = new, mt
+                    if added:
+                        L(f"order file changed: {len(added)} new orders ({', '.join(added)})")
+            except Exception as e:  # noqa: BLE001  (half-written file: keep the old table, try again next cycle)
+                L(f"order file not read again: {str(e)[:200]}")
+        return ot
     res = detect()
     cpus = res["cpus"]
     per_batch = int(scenes_per_batch or 4 * cpus)
@@ -349,7 +370,7 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
                 with ThreadPoolExecutor(tar_parallel) as ex:
                     first = True
                     while True:
-                        lst = listing(ot, raw, session, L, quiet=not first)
+                        lst = listing(orders_now(), raw, session, L, quiet=not first)
                         todo = lst[~lst.local_ok].sort_values(["begin", "product", "tar"])
                         new = [r for r in todo.itertuples() if (r.order, r.tar) not in futs or
                                (futs[(r.order, r.tar)].done() and attempts.get((r.order, r.tar), 0) < 3)]
@@ -365,7 +386,7 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
                         first = False
                         not_ready = lst.attrs.get("not_ready", [])
                         pending = [f for f in futs.values() if not f.done()]
-                        if not wait_for_orders or (not not_ready and not pending and not new):
+                        if not wait_for_orders or (not keep_waiting and not not_ready and not pending and not new):
                             for f in pending:
                                 f.result()
                             break
@@ -375,7 +396,8 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
                                 f.result()
                             break
                         t_next = time.time() + relist_minutes * 60
-                        while time.time() < t_next and (not_ready or any(not f.done() for f in futs.values())):
+                        while time.time() < t_next and (keep_waiting or not_ready or
+                                                        any(not f.done() for f in futs.values())):
                             time.sleep(min(15.0, relist_minutes * 60))
             finally:
                 dl_done.set()
@@ -386,7 +408,7 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
         tried = set()
         while True:
             finished = dl_done.is_set()
-            ready, waiting = plan_processing(raw, results, ot)
+            ready, waiting = plan_processing(raw, results, orders_now())
             ready = [it for it in ready if it["tar"] not in tried]
             if ready:
                 batch, n = [], 0
@@ -401,8 +423,8 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
                 continue
             if finished and not download and wait_for_orders:
                 # processing only (downloads run elsewhere, e.g. in the notebook): keep watching the raw folder
-                all_here = all(_order_complete(raw, o) for o in ot.order_id)
-                if (all_here and not waiting) or (time.time() - t_run) / 3600 > max_wait_hours:
+                all_here = all(_order_complete(raw, o) for o in orders_now().order_id)
+                if (all_here and not waiting and not keep_waiting) or (time.time() - t_run) / 3600 > max_wait_hours:
                     summary["waiting_for_ctx"] = [f"{it['order']}/{it['tar']}" for it in waiting]
                     break
                 time.sleep(min(120.0, relist_minutes * 60))

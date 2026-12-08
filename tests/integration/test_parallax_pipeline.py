@@ -165,3 +165,38 @@ def test_process_only_follows_downloads(tmp_path):
     s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=2,
                wait_for_orders=True, relist_minutes=0.02, max_wait_hours=0.05, log=None)
     assert s["scenes_processed"] == 2 and s["processed_tars_total"] == 1 and not s["waiting_for_ctx"], s
+
+
+def test_orders_added_to_file_while_running(tmp_path):
+    """The order file is read again when it changes: a second CPP+CTX order pair appended (and its TARs copied in)
+    while a process-only run is going is processed by the same run."""
+    import threading
+    import time
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:2]
+    days = [pd.Timestamp(s.name[5:13]).strftime("%Y-%m-%d") for s in scenes]
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes[:1])
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(scenes[0], cdir, 9000.0)])
+    staged = tmp_path / "staged"
+    _tar(staged / "ORDCPP2", "ORDCPP2_1.tar", scenes[1:])
+    cdir2 = tmp_path / "ctxsrc2"
+    cdir2.mkdir()
+    _tar(staged / "ORDCTX2", "ORDCTX2_1.tar", [_fake_ctx(scenes[1], cdir2, 9000.0)])
+    orders = tmp_path / "orders.csv"
+    rows = [dict(order_id="ORDCPP", product="CPP", begin=days[0], end=days[0]),
+            dict(order_id="ORDCTX", product="CTX", begin=days[0], end=days[0])]
+    pd.DataFrame(rows).to_csv(orders, index=False)
+
+    def add_round():
+        time.sleep(4)
+        shutil.copytree(staged / "ORDCPP2", raw / "ORDCPP2")
+        shutil.copytree(staged / "ORDCTX2", raw / "ORDCTX2")
+        pd.DataFrame(rows + [dict(order_id="ORDCPP2", product="CPP", begin=days[1], end=days[1]),
+                             dict(order_id="ORDCTX2", product="CTX", begin=days[1], end=days[1])]).to_csv(orders,
+                                                                                                         index=False)
+    threading.Thread(target=add_round, daemon=True).start()
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1,
+               wait_for_orders=True, keep_waiting=True, relist_minutes=0.02, max_wait_hours=25 / 3600, log=None)
+    assert s["scenes_processed"] == 2 and s["processed_tars_total"] == 2, s

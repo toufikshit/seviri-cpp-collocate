@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 (2026-12-08)
+- `parallax_pipeline.run` reads the order file again whenever it changes, so orders added while a run is going are
+  downloaded and processed by the same run. `keep_waiting=True` (with `wait_for_orders`) keeps the run waiting for such
+  orders until `max_wait_hours`, instead of stopping when every known order is done. A new round then needs no
+  restart and no new login.
+- Integration test: an order pair appended to the file while a process-only run is going is processed.
+
 ## 0.3.0 (2026-12-08)
 - New `parallax_pipeline`: CPP and CTX (cloud-top height) orders end to end with `parallax="cth"`. It downloads every
   ready TAR and keeps it (raw data are never deleted), pairs CPP and CTX scenes by nominal time, waits for the CTX
