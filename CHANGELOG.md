@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0 (2026-12-09)
+- Adaptive crops (format `scc-crop-2`): besides the site windows, a crop keeps CML networks given as boxes
+  (`cml_box`, `load_boxes`: link endpoints, period, pixel margin). A scene inside a network's period keeps every
+  pixel of that network's links: each link's pixel bounding box plus the margin, overlapping rectangles merged
+  (`box_rects`), so scattered links cost a few tight rectangles. Scenes outside every period keep the site windows
+  only. Format-1 crops still read the same.
+- `CropScene` reads pixels from site windows and box rectangles; `verify_crop_file` covers the box parts;
+  `crop_manifest` lists the boxes per scene; `missing_boxes` finds crops made before a box was added.
+- `crop_raw_tar(..., boxes=)`, `raw_deletion_plan(..., boxes=)` (a TAR whose crop lacks a needed box is kept).
+- Test: points and CML results with the CTH parallax correction are identical from full files and from crops
+  (real January 2022 scenes, 428 Zambia links, Italy box inactive).
+
 ## 0.4.0 (2026-12-09)
 - New `crops` module: site-window crops of CM SAF level-2 scenes (CPP, CTX). One `*.crop.h5` per source TAR keeps,
   for every scene, a (2*half+1)^2-pixel window around every site for every full-disk variable (packed values and

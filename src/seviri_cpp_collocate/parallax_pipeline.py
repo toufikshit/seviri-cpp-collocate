@@ -610,14 +610,16 @@ def crop_index(crop_dir) -> pd.DataFrame:
 
 
 def crop_raw_tar(raw_dir, order: str, tar: str, crop_dir, points, half: int = 20, scratch=None, workers=None,
-                 log=print) -> Path:
-    """Crop one verified raw TAR into ``crop_dir/<order>/<tar stem>.crop.h5`` (+ ``.manifest.csv``)."""
+                 log=print, boxes=None) -> Path:
+    """Crop one verified raw TAR into ``crop_dir/<order>/<tar stem>.crop.h5`` (+ ``.manifest.csv``).
+
+    ``boxes``: CML boxes (:func:`.crops.cml_box`, :func:`.crops.load_boxes`) kept for scenes in their periods."""
     from .api import _targets
     from .crops import SUFFIX, crop_tar
     P, _ = _targets(points, None)
     out = Path(crop_dir) / order / (Path(tar).stem + SUFFIX)
     man = crop_tar(Path(raw_dir) / order / tar, out, P, half=half, scratch=scratch, workers=workers, order=order,
-                   log=log)
+                   log=log, boxes=boxes)
     mp_ = out.with_name(out.name + ".manifest.csv")
     if not mp_.exists():
         tmp = mp_.with_name(mp_.name + ".tmp")
@@ -675,17 +677,18 @@ def check_against_crops(results_dir, crop_dir, order: str, tar: str, points, scr
         shutil.rmtree(out, ignore_errors=True)
 
 
-def raw_deletion_plan(raw_dir, results_dir, order_table, crop_dir, checks: pd.DataFrame | None = None) -> pd.DataFrame:
+def raw_deletion_plan(raw_dir, results_dir, order_table, crop_dir, checks: pd.DataFrame | None = None,
+                      boxes=None) -> pd.DataFrame:
     """Which local raw TARs may be removed, with the reason. Rules:
 
     * every TAR: a crop file exists, it holds every scene of the TAR, and its windows still match the digests taken
-      from the original files;
+      from the original files; with ``boxes``, every scene in a CML network period also holds that network's box;
     * CPP TAR: processed, and the correction from its crops equalled the stored result (``checks``); no scene of it
       still waits for CTX from an incomplete CTX order;
     * CTX TAR: every CPP TAR with scenes at its times is processed and passed the check, and every CM SAF CPP order
       covering its days is complete.
     """
-    from .crops import verify_crop_file
+    from .crops import missing_boxes, verify_crop_file
     raw, results = Path(raw_dir), Path(results_dir)
     idx = scene_index(raw, order_table)
     cidx = crop_index(crop_dir)
@@ -713,6 +716,10 @@ def raw_deletion_plan(raw_dir, results_dir, order_table, crop_dir, checks: pd.Da
                 verified[cp] = not verify_crop_file(cp)
             if not verified[cp]:
                 why = "crop check failed"
+            elif boxes:
+                mb = missing_boxes(cp, boxes)
+                if len(mb):
+                    why = "crop lacks CML box " + ",".join(sorted(set(mb.box_id)))
         if not why and prod == "CPP":
             if tar not in done:
                 why = "not processed yet"
