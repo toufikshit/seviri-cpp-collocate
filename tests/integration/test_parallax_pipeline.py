@@ -107,9 +107,43 @@ def test_waits_for_ctx_order(tmp_path):
     assert not (res / "missing_ctx.csv").exists()
 
 
-def test_ctx_arriving_later_is_processed(tmp_path):
+def test_held_cpp_with_ordered_ctx(tmp_path, monkeypatch):
+    """CPP we already hold (a TAR copied from Drive) is registered with add_held_tars, paired with an ordered CTX
+    order and processed; the held order is never asked from the server."""
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:1]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    held = raw / "HELD_DRIVE"
+    held.mkdir(parents=True)
+    with tarfile.open(held / "ORD64749_016.tar", "w", format=tarfile.USTAR_FORMAT) as tf:
+        tf.add(scenes[0], arcname=f"ORD64749/{scenes[0].name}")
+    with pytest.raises(ValueError):
+        pp.add_held_tars(raw, "ORD1", ["x.tar"], log=None)
+    mem = pp.add_held_tars(raw, "HELD_DRIVE", [held / "ORD64749_016.tar"], log=None)
+    assert list(mem.basename) == [scenes[0].name]
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(scenes[0], cdir, 10000.0)])
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="HELD_DRIVE", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    asked = []
+
+    def list_order(order, session=None):
+        asked.append(order)
+        t = raw / order / f"{order}_1.tar"
+        return pd.DataFrame([dict(tar=t.name, size_bytes=t.stat().st_size)])
+    monkeypatch.setattr(pp._orders, "list_order", list_order)
+    lst = pp.listing(pp.read_orders(orders), raw, None, lambda *a: None)
+    assert asked == ["ORDCTX"] and set(lst.order) == {"ORDCTX"}
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert s["scenes_processed"] == 1 and s["processed_tars_total"] == 1, s
+
+
+def test_ctx_arriving_later_is_processed(tmp_path, monkeypatch):
     """A CPP TAR processed while part of its CTX was missing: when that CTX arrives (a second CTX TAR of the order),
-    the missing scene alone is processed, listed in resolved_ctx.csv, and not processed again."""
+    the missing scene alone is processed, listed in resolved_ctx.csv, and not processed again. The second run uses
+    another package version (new part digest): assemble still joins both scenes."""
     scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:2]
     day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
     raw, res = tmp_path / "raw", tmp_path / "results"
@@ -126,7 +160,11 @@ def test_ctx_arriving_later_is_processed(tmp_path):
     t1 = pd.read_csv(raw / "ORDCTX" / "tars.csv")
     _tar(raw / "ORDCTX", "ORDCTX_2.tar", [_fake_ctx(scenes[1], cdir, 10000.0)])
     pd.concat([t1, pd.read_csv(raw / "ORDCTX" / "tars.csv")]).to_csv(raw / "ORDCTX" / "tars.csv", index=False)
+    import seviri_cpp_collocate.extraction.run as xr_run
+    monkeypatch.setattr(xr_run, "__version__", "9.9.9")
     s = pp.run(orders, SITES, raw, res, **kw)
+    man = pd.read_csv(res / "parallax_cth" / "parts" / "manifest.csv")
+    assert man.digest.nunique() == 2
     assert s["scenes_processed"] == 1 and s["processed_tars_total"] == 1, s
     assert list(pd.read_csv(res / "resolved_ctx.csv").basename) == [scenes[1].name]
     s = pp.run(orders, SITES, raw, res, **kw)

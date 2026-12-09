@@ -77,6 +77,43 @@ def read_orders(orders_csv) -> pd.DataFrame:
     return o.sort_values(["begin", "product"]).reset_index(drop=True)
 
 
+def is_server_order(order_id: str) -> bool:
+    """CM SAF order ids start with ORD; any other id (e.g. HELD_...) is data we already hold."""
+    return str(order_id).upper().startswith("ORD")
+
+
+def add_held_tars(raw_dir, order_id: str, tars, log=print) -> pd.DataFrame:
+    """Register TARs we already hold (e.g. copied from Google Drive) as a local "order" ``raw_dir/<order_id>/``.
+
+    ``order_id`` must not start with ORD (it is never asked from CM SAF). The TARs must already be in that folder.
+    Each one is read in full (every member header walked; members cached as for downloaded TARs) and recorded as
+    verified in the folder's download manifest and ``tars.csv``. Add a row ``order_id, product, begin, end`` to the
+    order file so the pipeline pairs its scenes with CTX like any other order. Returns the member table.
+    """
+    from .cmsaf.download import append_manifest
+    if is_server_order(order_id):
+        raise ValueError("a held order id must not start with ORD")
+    od = Path(raw_dir) / order_id
+    known = pd.read_csv(od / "tars.csv") if (od / "tars.csv").exists() else pd.DataFrame(columns=["tar", "size_bytes"])
+    out = []
+    for t in tars:
+        p = od / Path(t).name
+        if not p.is_file():
+            raise FileNotFoundError(p)
+        mem = tar_members(p)                                   # walks every header: a truncated TAR fails here
+        if mem.empty:
+            raise ValueError(f"{p}: no CLAAS-3 scene members")
+        size = p.stat().st_size
+        append_manifest(od, [dict(file=p.name, kind="tar", tar=p.name, size_bytes=size, status="ok")])
+        known = pd.concat([known[known.tar != p.name], pd.DataFrame([dict(tar=p.name, size_bytes=size)])])
+        mem["tar"] = p.name
+        out.append(mem)
+        if log:
+            log(f"{order_id}/{p.name}: {len(mem)} scenes registered ({size / 2**30:.2f} GiB)")
+    known.to_csv(od / "tars.csv", index=False)
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
+
+
 # ------------------------------------------------------------------------------------------------ download
 def _verified(order_dir: Path) -> dict:
     """{tar: size} of TARs whose download manifest says ok and whose file is present with that size."""
@@ -100,6 +137,8 @@ def listing(order_table: pd.DataFrame, raw_dir: Path, session, log, quiet: bool 
     """
     rows, missing = [], []
     for o in order_table.itertuples():
+        if not is_server_order(o.order_id):
+            continue   # data we already hold (see add_held_tars), never asked from the server
         od = raw_dir / o.order_id
         try:
             t = _orders.list_order(o.order_id, session)
@@ -477,20 +516,34 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
 
 
 def assemble(points, results_dir, workers="auto", log=print, **extract_kw) -> dict:
-    """Build ``results_dir/parallax_cth/points.nc`` from every processed scene (verified, atomic replace)."""
+    """Build ``results_dir/parallax_cth/points.nc`` from every processed scene (verified, atomic replace).
+
+    The configuration digest of a part includes the package version, so a run continued with a newer version writes
+    parts under a new digest. Parts of every digest are joined when they hold the same sites in the same order (the
+    extraction code is unchanged since 0.2.2); a digest with other sites is left out and logged.
+    """
     from .api import _targets
     from .extraction import engine
-    from .extraction.run import RUN_MANIFEST_COLS, assemble_outputs
+    from .extraction.run import RUN_MANIFEST_COLS, assemble_outputs, load_part
     od = Path(results_dir) / CONFIG
     m = pd.read_csv(od / "parts" / "manifest.csv", dtype=str).reindex(columns=RUN_MANIFEST_COLS)
-    ok = m[m.status == "ok"]
+    ok = m[m.status == "ok"].drop_duplicates("scene", keep="last")
     if ok.empty:
         return {}
     P, _ = _targets(points, None)
     cfg = engine.ExtractConfig(parallax="cth", **extract_kw)
-    digest = ok.digest.iloc[-1]
-    scenes = sorted(ok.loc[ok.digest == digest, "scene"].unique())
-    r = assemble_outputs(od, scenes, cfg, digest, P, None, None, workers=workers, log=log)
+
+    def sites(scene):
+        with load_part(od / "parts" / "points" / scene) as d:
+            return [str(s) for s in d.site_id.values]
+    order = list(dict.fromkeys(ok.digest))            # first seen first
+    ref = sites(ok[ok.digest == order[-1]].scene.iloc[0])
+    use = [d for d in order if sites(ok[ok.digest == d].scene.iloc[0]) == ref]
+    for d in set(order) - set(use):
+        if log:
+            log(f"left out {int((ok.digest == d).sum())} parts of digest {d}: other sites")
+    scenes = sorted(ok.loc[ok.digest.isin(use), "scene"].unique())
+    r = assemble_outputs(od, scenes, cfg, use, P, None, None, workers=workers, log=log)
     r["n_scenes"] = len(scenes)
     return r
 

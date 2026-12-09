@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.3 (2026-12-09)
+- Fix: `parallax_pipeline.assemble` used only the parts written by the newest package version. A part's
+  configuration digest includes the version, so a run continued after an upgrade (0.3.1 -> 0.3.2 on MetaCentrum)
+  wrote a new digest and the table held 5,888 of 16,608 scenes. Parts of every digest are now joined when they hold
+  the same sites (the extraction code is unchanged since 0.2.2); a digest with other sites is left out and logged.
+- `extraction.run.assemble_outputs` accepts a list of digests.
+- CPP we already hold (e.g. copied from Google Drive) can be used instead of ordering it again:
+  `add_held_tars(raw_dir, "HELD_...", tars)` reads each TAR in full and registers it as a verified local "order";
+  with a row in the order file its scenes are paired with ordered CTX like any order. Order ids that do not start
+  with ORD are never asked from CM SAF (`is_server_order`).
+- Integration tests: a retry under another version still assembles both scenes; held CPP + ordered CTX is processed
+  and the held order is not listed on the server.
+
 ## 0.3.2 (2026-12-09)
 - Fix: CPP scenes were processed without CTX when the CTX order was still being transferred on the server. The
   server lists the order folder before its TARs are there; an empty folder counted as a complete order. Seen on

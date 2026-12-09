@@ -355,9 +355,12 @@ def assemble_outputs(out: Path, scenes, cfg, digest, points, cmls, cth_source, m
 
     Each output is written to a temporary file, re-read in full and checked (time length = number of parts), and only
     then moved over the existing file: a failed or interrupted assembly never removes or truncates a previous output.
+    ``digest``: one configuration digest, or a list of digests whose parts may be joined (same extraction method).
     """
     man = pd.read_csv(out / "parts" / "manifest.csv", dtype=str).reindex(columns=RUN_MANIFEST_COLS)
-    man = man[(man.status == "ok") & (man.digest == digest)].drop_duplicates("scene", keep="last")
+    digests = [digest] if isinstance(digest, str) else list(digest)
+    man = man[(man.status == "ok") & man.digest.isin(digests)].drop_duplicates("scene", keep="last")
+    digest = ",".join(digests)
     if man.empty:
         return {}
     names = {Path(s).name for s in scenes}
