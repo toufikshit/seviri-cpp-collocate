@@ -20,7 +20,7 @@ import numpy as np
 
 from ..satellite import parallax as PX
 from ..satellite.cloud_classes import CPH_EXT_VALID
-from ..satellite.product_reader import DEFAULT_VARIABLES, Scene
+from ..satellite.product_reader import DEFAULT_VARIABLES, Scene, open_scene
 from ..satellite.scan_time import interval_start, scan_offset_seconds
 from .targets import Samples
 
@@ -217,7 +217,7 @@ def process_scene(path: str, name: str | None = None) -> dict:
     cfg: ExtractConfig = _STATE["cfg"]
     sets: dict = _STATE["sample_sets"]       # name -> Samples
     cth_src = _STATE.get("cth_source")
-    scene = Scene(path, name)
+    scene = open_scene(path, name)
     ctx_handle = None
     try:
         scene.require(list(cfg.variables))

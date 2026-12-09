@@ -16,7 +16,7 @@ import xarray as xr
 
 from .._version import __version__
 from ..cmsaf.integrity import _H5_LOCK
-from ..satellite.product_reader import Scene
+from ..satellite.product_reader import Scene, open_scene  # noqa: F401
 from . import engine
 from .assemble import cmls_dataset, points_dataset
 from .targets import cmls_frame, midpoints, path_samples, point_samples, points_frame
@@ -184,7 +184,7 @@ def run(scenes, out_dir, points: pd.DataFrame | None = None, cmls: pd.DataFrame 
     # sampling density from the first scene's grid (pixel spacing at each link midpoint)
     state = dict(cfg=cfg, sample_sets={}, cth_source=cth_source)
     t_setup = time.time()
-    with _H5_LOCK, Scene(scenes[0]) as s0:
+    with _H5_LOCK, open_scene(scenes[0]) as s0:
         g = s0.grid
         if points is not None:
             state["sample_sets"]["points"] = point_samples(points)

@@ -1,11 +1,13 @@
-"""CPP + CTX order pipeline with the CTH parallax correction, keeping every raw TAR.
+"""CPP + CTX order pipeline with the CTH parallax correction.
 
 For a set of CM SAF orders (CLAAS-3 ``CPPin`` cloud class and ``CTXin`` cloud-top height, ordered as separate date
 windows), :func:`run`
 
 1. downloads every TAR of every order that is ready on the server into ``raw_dir/<ORDER>/<tar>`` (parallel byte
-   ranges, resumable; MD5, every TAR header and every HDF5 chunk verified). **Raw TARs are never deleted.** Orders
-   that are not ready yet (HTTP 404) are skipped and picked up by the next run;
+   ranges, resumable; MD5, every TAR header and every HDF5 chunk verified). Orders that are not ready yet (HTTP 404)
+   are skipped and picked up by the next run. A raw TAR is removed only by :func:`retire_tars`, after its site-window
+   crops (:mod:`seviri_cpp_collocate.crops`) are checked; it is then listed in ``<order>/retired.csv`` and counts as
+   downloaded, so it is never fetched again;
 2. indexes the members of every local TAR (``<tar>.members.csv``, header walk) and pairs each CPP scene with the CTX
    scene of the same nominal time;
 3. processes a CPP TAR once every scene in it has its CTX scene, or once the CTX orders covering its dates are complete
@@ -129,6 +131,18 @@ def _verified(order_dir: Path) -> dict:
     return out
 
 
+RETIRED = "retired.csv"
+
+
+def _retired(order_dir: Path) -> dict:
+    """{tar: size} of TARs removed after their crops were checked (see :func:`retire_tars`)."""
+    p = Path(order_dir) / RETIRED
+    if not p.exists():
+        return {}
+    r = pd.read_csv(p, dtype={"tar": str})
+    return {t: int(s) for t, s in zip(r.tar, r.size_bytes)}
+
+
 def listing(order_table: pd.DataFrame, raw_dir: Path, session, log, quiet: bool = False) -> pd.DataFrame:
     """Server listing of every order (404 -> not ready). Returns rows order, product, tar, size_bytes, local_ok.
 
@@ -149,7 +163,7 @@ def listing(order_table: pd.DataFrame, raw_dir: Path, session, log, quiet: bool 
             continue
         od.mkdir(parents=True, exist_ok=True)
         t.to_csv(od / "tars.csv", index=False)
-        ok = _verified(od)
+        ok = {**_retired(od), **_verified(od)}
         for r in t.itertuples():
             rows.append(dict(order=o.order_id, product=o.product, begin=o.begin, tar=r.tar,
                              size_bytes=int(r.size_bytes), local_ok=ok.get(r.tar) == int(r.size_bytes)))
@@ -167,7 +181,7 @@ def _order_complete(raw_dir: Path, order: str) -> bool:
     t = pd.read_csv(tp)
     if t.empty:   # the server lists an order folder before its TARs are there (status "Transfering")
         return False
-    ok = _verified(raw_dir / order)
+    ok = {**_retired(raw_dir / order), **_verified(raw_dir / order)}
     return all(ok.get(r.tar) == int(r.size_bytes) for r in t.itertuples())
 
 
@@ -579,3 +593,175 @@ def table(points_nc, rows=None, keep_all=False) -> pd.DataFrame:
         else:
             df = df.merge(r, on=["site_id", "slot_utc"], how="inner")
     return df
+
+
+# ------------------------------------------------------------------------------------------------ crops and raw removal
+def crop_index(crop_dir) -> pd.DataFrame:
+    """Every scene in every crop file under ``crop_dir`` (from the ``.manifest.csv`` written next to each file)."""
+    from .crops import SUFFIX
+    parts = []
+    for m in sorted(Path(crop_dir).rglob("*" + SUFFIX + ".manifest.csv")):
+        d = pd.read_csv(m, dtype=str)
+        d["crop_path"] = str(m.with_name(m.name[:-len(".manifest.csv")]))
+        parts.append(d)
+    cols = ["crop_file", "source_order", "source_tar", "member", "scene", "product", "nominal_time", "size_bytes",
+            "sha256", "product_version", "crop_digest", "n_vars", "crop_path"]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=cols)
+
+
+def crop_raw_tar(raw_dir, order: str, tar: str, crop_dir, points, half: int = 20, scratch=None, workers=None,
+                 log=print) -> Path:
+    """Crop one verified raw TAR into ``crop_dir/<order>/<tar stem>.crop.h5`` (+ ``.manifest.csv``)."""
+    from .api import _targets
+    from .crops import SUFFIX, crop_tar
+    P, _ = _targets(points, None)
+    out = Path(crop_dir) / order / (Path(tar).stem + SUFFIX)
+    man = crop_tar(Path(raw_dir) / order / tar, out, P, half=half, scratch=scratch, workers=workers, order=order,
+                   log=log)
+    mp_ = out.with_name(out.name + ".manifest.csv")
+    if not mp_.exists():
+        tmp = mp_.with_name(mp_.name + ".tmp")
+        man.to_csv(tmp, index=False)
+        os.replace(tmp, mp_)
+    return out
+
+
+def check_against_crops(results_dir, crop_dir, order: str, tar: str, points, scratch, workers="auto",
+                        cth_variable: str = "cth", log=None, cidx: pd.DataFrame | None = None, **extract_kw) -> dict:
+    """Run the parallax correction again from the crops of one processed CPP TAR (and the CTX crops of the same
+    times) and compare every value with the stored result of each scene. ``equal`` is True when every processed
+    scene of the TAR gives a part identical to the original part."""
+    import numpy as np
+    from .api import extract
+    from .crops import CropCTH
+    from .extraction.run import load_part
+    results = Path(results_dir)
+    idx = crop_index(crop_dir) if cidx is None else cidx
+    mine = idx[(idx.source_order == order) & (idx.source_tar == tar)]
+    if mine.empty:
+        return dict(order=order, tar=tar, equal=False, n_scenes=0, n_equal=0, note="no crop")
+    orig = results / CONFIG / "parts" / "points"
+    done = [s for s in mine.scene if (orig / s).exists()]
+    if not done:
+        return dict(order=order, tar=tar, equal=False, n_scenes=0, n_equal=0, note="no processed scene")
+    times = set(mine[mine.scene.isin(done)].nominal_time)
+    ctx = idx[idx["product"].astype(str).str.upper().str.startswith("CTX") & idx.nominal_time.isin(times)]
+    out = Path(scratch) / f"check_{Path(tar).stem}"
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        crop_path = mine.crop_path.iloc[0]
+        paths = [str(Path(crop_path) / s) for s in done]
+        extract(paths, out, points=points, parallax="cth",
+                cth_source=CropCTH(sorted(set(ctx.crop_path)), variable=cth_variable), workers=workers,
+                log=log or (lambda *a: None), assemble=False, resume=False, **extract_kw)
+        n_eq, diff = 0, []
+        for s in done:
+            p = out / "parts" / "points" / s
+            if not p.exists():
+                diff.append(f"{s}: no part from crops")
+                continue
+            with load_part(orig / s) as a, load_part(p) as b:
+                bad = [v for v in a.data_vars if v not in b or not np.array_equal(
+                    a[v].values, b[v].values, equal_nan=a[v].dtype.kind == "f")]
+                if list(a.site_id.values) != list(b.site_id.values):
+                    bad.append("site_id")
+            if bad:
+                diff.append(f"{s}: {bad[:4]}")
+            else:
+                n_eq += 1
+        return dict(order=order, tar=tar, equal=not diff and n_eq == len(done), n_scenes=len(done), n_equal=n_eq,
+                    note="; ".join(diff[:3]))
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def raw_deletion_plan(raw_dir, results_dir, order_table, crop_dir, checks: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Which local raw TARs may be removed, with the reason. Rules:
+
+    * every TAR: a crop file exists, it holds every scene of the TAR, and its windows still match the digests taken
+      from the original files;
+    * CPP TAR: processed, and the correction from its crops equalled the stored result (``checks``); no scene of it
+      still waits for CTX from an incomplete CTX order;
+    * CTX TAR: every CPP TAR with scenes at its times is processed and passed the check, and every CM SAF CPP order
+      covering its days is complete.
+    """
+    from .crops import verify_crop_file
+    raw, results = Path(raw_dir), Path(results_dir)
+    idx = scene_index(raw, order_table)
+    cidx = crop_index(crop_dir)
+    done = _processed(results)
+    ok_check = set() if checks is None or checks.empty else set(checks.loc[checks.equal.astype(str) == "True", "tar"])
+    miss = _missing_open(results)
+    ctx_orders = order_table[order_table["product"] == "CTX"]
+    cpp_orders = order_table[(order_table["product"] == "CPP") & order_table.order_id.map(is_server_order)]
+    complete = {o: _order_complete(raw, o) for o in order_table.order_id}
+    cpp = idx[idx["product"] == "CPP"]
+    verified = {}
+    rows = []
+    for (order, tar), g in idx.groupby(["order", "tar"]):
+        prod = g["product"].iloc[0]
+        size = (raw / order / tar).stat().st_size
+        c = cidx[(cidx.source_order == order) & (cidx.source_tar == tar)]
+        why = ""
+        if c.empty:
+            why = "not cropped"
+        elif not set(g.basename) <= set(c.scene):
+            why = f"crop holds {c.scene.nunique()} of {g.basename.nunique()} scenes"
+        else:
+            cp = c.crop_path.iloc[0]
+            if cp not in verified:
+                verified[cp] = not verify_crop_file(cp)
+            if not verified[cp]:
+                why = "crop check failed"
+        if not why and prod == "CPP":
+            if tar not in done:
+                why = "not processed yet"
+            elif tar not in ok_check:
+                why = "correction from crops not checked (or not equal)"
+            else:
+                m = miss[(miss.order == order) & (miss.tar == tar)] if len(miss) else miss
+                days = set(pd.to_datetime(m.nominal_time).dt.normalize()) if len(m) else set()
+                for d in days:
+                    cov = ctx_orders[(ctx_orders.begin <= d) & (ctx_orders.end >= d)]
+                    if len(cov) and not all(complete[o] for o in cov.order_id):
+                        why = "scenes still wait for CTX"
+                        break
+        elif not why:
+            partners = cpp[cpp.nominal_time.isin(set(g.nominal_time))]
+            pend = [x for x in partners.tar.unique() if x not in done or x not in ok_check]
+            days = set(g.nominal_time.dt.normalize())
+            cov = {o for d in days for o in cpp_orders[(cpp_orders.begin <= d) & (cpp_orders.end >= d)].order_id}
+            if pend:
+                why = f"{len(pend)} CPP TARs of these times not processed/checked"
+            elif not all(complete[o] for o in cov):
+                why = "CPP order of these days not complete"
+        rows.append(dict(order=order, tar=tar, product=prod, size_bytes=size, n_scenes=g.basename.nunique(),
+                         crop_file=c.crop_path.iloc[0] if len(c) else "", deletable=why == "", reason=why or "ok"))
+    return pd.DataFrame(rows, columns=["order", "tar", "product", "size_bytes", "n_scenes", "crop_file", "deletable",
+                                       "reason"])
+
+
+def retire_tars(raw_dir, plan: pd.DataFrame, log=print) -> int:
+    """Remove the raw TARs marked ``deletable`` in ``plan`` (from :func:`raw_deletion_plan`), checking each crop
+    again first. Each one is written to ``<order>/retired.csv`` before the file is removed, so downloads and
+    order completeness treat it as present. Returns the number removed. The member list cache stays."""
+    from .crops import verify_crop_file
+    n = 0
+    for r in plan[plan.deletable.astype(str) == "True"].itertuples():
+        p = Path(raw_dir) / r.order / r.tar
+        if not p.exists():
+            continue
+        if not r.crop_file or not Path(r.crop_file).exists() or verify_crop_file(r.crop_file):
+            if log:
+                log(f"kept {r.order}/{r.tar}: crop missing or failed its check")
+            continue
+        rp = Path(raw_dir) / r.order / RETIRED
+        row = pd.DataFrame([dict(tar=r.tar, size_bytes=int(p.stat().st_size), utc=_now(), crop_file=r.crop_file,
+                                 reason="cropped and checked")])
+        with _LOCK:
+            row.to_csv(rp, mode="a", header=not rp.exists(), index=False)
+        p.unlink()
+        n += 1
+    if log:
+        log(f"removed {n} raw TARs (cropped and checked)")
+    return n

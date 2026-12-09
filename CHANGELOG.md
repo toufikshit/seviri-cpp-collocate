@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 (2026-12-09)
+- New `crops` module: site-window crops of CM SAF level-2 scenes (CPP, CTX). One `*.crop.h5` per source TAR keeps,
+  for every scene, a (2*half+1)^2-pixel window around every site for every full-disk variable (packed values and
+  attributes unchanged), the scene's global attributes, time and scalar variables, the navigation once per grid,
+  and the source member name, size and SHA-256. `crop_tar`, `verify_crop_file` (digest taken from the original
+  file), `crop_manifest`, `crop_scene_paths`.
+- `CropScene` reads a crop like a full scene (`<file>.crop.h5/<scene>` paths work in `extract`); `CropCTH` gives
+  cloud-top height from CTX crops. The CTH parallax correction from crops equals the one from full files (test on
+  real scenes, 172 sites, varying CTH; the search never leaves +-7 pixels, windows are +-20).
+- `open_scene` opens either kind; the extraction engine and `run` use it.
+- `parallax_pipeline`: `crop_raw_tar`, `crop_index`, `check_against_crops` (correction from crops vs stored parts,
+  value by value), `raw_deletion_plan` (rules per CPP/CTX TAR) and `retire_tars` (removes a checked TAR and lists it
+  in `<order>/retired.csv`; listing and order completeness count retired TARs as present, so they are never
+  downloaded again). Raw TARs are no longer kept forever.
+- Tests: crops vs full files; process -> crop -> check -> plan -> retire -> no re-download.
+
 ## 0.3.4 (2026-12-09)
 - `plan_processing`: a held CPP TAR (order id not starting with ORD) no longer waits for days that no CTX order
   covers. A Drive TAR also holds days we never ordered CTX for; their scenes go to `missing_ctx.csv` and are

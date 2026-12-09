@@ -268,6 +268,12 @@ def _read_prefix(d, src, rows, cols):
 
 
 def open_scene(path_or_obj, name=None) -> Scene:
+    """A scene file, or a scene inside a crop file given as ``<file>.crop.h5/<scene name>`` (see :mod:`..crops`)."""
+    if isinstance(path_or_obj, (str, Path)):
+        from ..crops import CropScene, is_crop_scene_path
+        if is_crop_scene_path(path_or_obj):
+            p = Path(path_or_obj)
+            return CropScene(p.parent, p.name, name)
     return Scene(path_or_obj, name)
 
 

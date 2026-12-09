@@ -299,3 +299,44 @@ def test_orders_added_to_file_while_running(tmp_path):
     s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1,
                wait_for_orders=True, keep_waiting=True, relist_minutes=0.02, max_wait_hours=25 / 3600, log=None)
     assert s["scenes_processed"] == 2 and s["processed_tars_total"] == 2, s
+
+
+def test_crop_check_and_retire(tmp_path, monkeypatch):
+    """Process, crop both TARs, re-run the correction from the crops (equal), plan and remove the raw TARs; the
+    removed TARs then count as downloaded (never fetched again) and a re-run does nothing."""
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:2]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res, crops_dir = tmp_path / "raw", tmp_path / "results", tmp_path / "crops"
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes)
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(s, cdir, 9000.0) for s in scenes])
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    kw = dict(scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert pp.run(orders, SITES, raw, res, **kw)["scenes_processed"] == 2
+    ot = pp.read_orders(orders)
+    plan0 = pp.raw_deletion_plan(raw, res, ot, crops_dir)
+    assert not plan0.deletable.any() and set(plan0.reason) == {"not cropped"}
+    for o, t in (("ORDCPP", "ORDCPP_1.tar"), ("ORDCTX", "ORDCTX_1.tar")):
+        pp.crop_raw_tar(raw, o, t, crops_dir, SITES, half=20, workers=1, log=None)
+    plan1 = pp.raw_deletion_plan(raw, res, ot, crops_dir)
+    assert plan1.set_index("tar").reason.to_dict() == {
+        "ORDCPP_1.tar": "correction from crops not checked (or not equal)",
+        "ORDCTX_1.tar": "1 CPP TARs of these times not processed/checked"}
+    chk = pp.check_against_crops(res, crops_dir, "ORDCPP", "ORDCPP_1.tar", SITES, tmp_path / "chk", workers=1)
+    assert chk["equal"] and chk["n_equal"] == 2, chk
+    plan = pp.raw_deletion_plan(raw, res, ot, crops_dir, pd.DataFrame([chk]))
+    assert plan.deletable.all(), plan
+    assert pp.retire_tars(raw, plan, log=None) == 2
+    assert not (raw / "ORDCPP" / "ORDCPP_1.tar").exists() and (raw / "ORDCPP" / "retired.csv").exists()
+    assert pp._order_complete(raw, "ORDCTX")
+
+    def list_order(order, session=None):
+        return pd.read_csv(raw / order / "tars.csv")
+    monkeypatch.setattr(pp._orders, "list_order", list_order)
+    lst = pp.listing(ot, raw, None, lambda *a: None)
+    assert lst.local_ok.all() and len(lst) == 2
+    s = pp.run(orders, SITES, raw, res, **kw)
+    assert s["scenes_processed"] == 0 and s["processed_tars_total"] == 1
