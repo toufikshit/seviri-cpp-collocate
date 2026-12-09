@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 (2026-12-09)
+- `plan_processing`: a held CPP TAR (order id not starting with ORD) no longer waits for days that no CTX order
+  covers. A Drive TAR also holds days we never ordered CTX for; their scenes go to `missing_ctx.csv` and are
+  processed if a CTX order for them is added later. CM SAF CPP orders still wait as before.
+- Test: held TAR with one covered and one uncovered day.
+
 ## 0.3.3 (2026-12-09)
 - Fix: `parallax_pipeline.assemble` used only the parts written by the newest package version. A part's
   configuration digest includes the version, so a run continued after an upgrade (0.3.1 -> 0.3.2 on MetaCentrum)

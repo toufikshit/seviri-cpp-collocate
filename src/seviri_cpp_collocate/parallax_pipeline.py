@@ -237,8 +237,13 @@ def plan_processing(raw_dir: Path, results: Path, order_table: pd.DataFrame):
         has = g.nominal_time.isin(ctx.index)
         lacking = g[~has]
         final = True
+        held = not is_server_order(order)
         for day in sorted(set(lacking.nominal_time.dt.normalize())):
             cover = ctx_orders[(ctx_orders.begin <= day) & (ctx_orders.end >= day)]
+            if cover.empty and held:
+                # a held TAR (e.g. copied from Drive) also holds days we never ordered CTX for: do not wait for
+                # them; their scenes go to missing_ctx.csv and are processed if a CTX order for them comes later
+                continue
             if cover.empty or not all(complete[o] for o in cover.order_id):
                 final = False
                 break

@@ -140,6 +140,34 @@ def test_held_cpp_with_ordered_ctx(tmp_path, monkeypatch):
     assert s["scenes_processed"] == 1 and s["processed_tars_total"] == 1, s
 
 
+def test_held_tar_with_days_without_ctx_order(tmp_path):
+    """A held TAR also holds a day no CTX order covers: it does not wait for it. The scene of the covered day is
+    processed, the other one goes to missing_ctx.csv. A CM SAF CPP order in the same state still waits."""
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))
+    a = scenes[0]
+    b = next(s for s in scenes if s.name[5:13] != a.name[5:13])
+    day = pd.Timestamp(a.name[5:13]).strftime("%Y-%m-%d")
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    held = raw / "HELD_DRIVE"
+    held.mkdir(parents=True)
+    with tarfile.open(held / "CPP_2day.tar", "w", format=tarfile.USTAR_FORMAT) as tf:
+        for s in (a, b):
+            tf.add(s, arcname=s.name)
+    pp.add_held_tars(raw, "HELD_DRIVE", [held / "CPP_2day.tar"], log=None)
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", [a, b])
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(a, cdir, 10000.0)])
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="HELD_DRIVE", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert s["scenes_processed"] == 1 and s["waiting_for_ctx"] == ["ORDCPP/ORDCPP_1.tar"], s
+    miss = pd.read_csv(res / "missing_ctx.csv")
+    assert list(miss.basename) == [b.name] and list(miss.tar) == ["CPP_2day.tar"]
+
+
 def test_ctx_arriving_later_is_processed(tmp_path, monkeypatch):
     """A CPP TAR processed while part of its CTX was missing: when that CTX arrives (a second CTX TAR of the order),
     the missing scene alone is processed, listed in resolved_ctx.csv, and not processed again. The second run uses
