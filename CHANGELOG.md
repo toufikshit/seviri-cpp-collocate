@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 (2026-12-09)
+- Fix: CPP scenes were processed without CTX when the CTX order was still being transferred on the server. The
+  server lists the order folder before its TARs are there; an empty folder counted as a complete order. Seen on
+  MetaCentrum: 5,088 scenes of ORD74159 and 800 of ORD74046 were recorded as missing CTX. Now an order folder without
+  TARs is not complete.
+- Scenes recorded in `missing_ctx.csv` are processed when their CTX arrives later (same or next run) and listed in
+  `resolved_ctx.csv`; the rest of the TAR is not processed again. A failed retry does not undo the TAR.
+- Integration tests: empty CTX order folder waits; CTX arriving later is processed once.
+
 ## 0.3.1 (2026-12-08)
 - `parallax_pipeline.run` reads the order file again whenever it changes, so orders added while a run is going are
   downloaded and processed by the same run. `keep_waiting=True` (with `wait_for_orders`) keeps the run waiting for such

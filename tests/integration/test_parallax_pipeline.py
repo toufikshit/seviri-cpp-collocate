@@ -99,6 +99,39 @@ def test_waits_for_ctx_order(tmp_path):
                   dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
     s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
     assert s["scenes_processed"] == 0 and s["waiting_for_ctx"] == ["ORDCPP/ORDCPP_1.tar"]
+    # the server lists the CTX order folder before its TARs are there: still not complete
+    (raw / "ORDCTX").mkdir()
+    pd.DataFrame(columns=["tar", "size_bytes"]).to_csv(raw / "ORDCTX" / "tars.csv", index=False)
+    s = pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    assert s["scenes_processed"] == 0 and s["waiting_for_ctx"] == ["ORDCPP/ORDCPP_1.tar"]
+    assert not (res / "missing_ctx.csv").exists()
+
+
+def test_ctx_arriving_later_is_processed(tmp_path):
+    """A CPP TAR processed while part of its CTX was missing: when that CTX arrives (a second CTX TAR of the order),
+    the missing scene alone is processed, listed in resolved_ctx.csv, and not processed again."""
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:2]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res = tmp_path / "raw", tmp_path / "results"
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes)
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(scenes[0], cdir, 10000.0)])
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    kw = dict(scratch_dir=tmp_path / "scratch", download=False, workers=1, log=None)
+    s = pp.run(orders, SITES, raw, res, **kw)
+    assert s["scenes_processed"] == 1
+    t1 = pd.read_csv(raw / "ORDCTX" / "tars.csv")
+    _tar(raw / "ORDCTX", "ORDCTX_2.tar", [_fake_ctx(scenes[1], cdir, 10000.0)])
+    pd.concat([t1, pd.read_csv(raw / "ORDCTX" / "tars.csv")]).to_csv(raw / "ORDCTX" / "tars.csv", index=False)
+    s = pp.run(orders, SITES, raw, res, **kw)
+    assert s["scenes_processed"] == 1 and s["processed_tars_total"] == 1, s
+    assert list(pd.read_csv(res / "resolved_ctx.csv").basename) == [scenes[1].name]
+    s = pp.run(orders, SITES, raw, res, **kw)
+    assert s["scenes_processed"] == 0
+    assert pp.assemble(SITES, res, workers=1, log=None)["n_scenes"] == 2
 
 
 def test_new_orders_while_running(tmp_path, monkeypatch):

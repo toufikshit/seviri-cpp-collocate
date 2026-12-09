@@ -9,7 +9,9 @@ windows), :func:`run`
 2. indexes the members of every local TAR (``<tar>.members.csv``, header walk) and pairs each CPP scene with the CTX
    scene of the same nominal time;
 3. processes a CPP TAR once every scene in it has its CTX scene, or once the CTX orders covering its dates are complete
-   (scenes that then still lack CTX are recorded in ``missing_ctx.csv`` and not extracted). The CPP and CTX members
+   (scenes that then still lack CTX are recorded in ``missing_ctx.csv`` and not extracted; if their CTX arrives later,
+   they are processed then and listed in ``resolved_ctx.csv``). An order folder without TARs yet is not complete. The
+   CPP and CTX members
    are copied to scratch, :func:`seviri_cpp_collocate.extract` runs with ``parallax='cth'`` on all CPUs (several TARs
    per call), and the scratch copies are removed. Output per scene: the corrected class (``cph_ext``), the
    uncorrected class (``cph_ext_native``), ``parallax_status``, ``cth_m``, ``parallax_shift_km`` ...
@@ -124,6 +126,8 @@ def _order_complete(raw_dir: Path, order: str) -> bool:
     if not tp.exists():
         return False
     t = pd.read_csv(tp)
+    if t.empty:   # the server lists an order folder before its TARs are there (status "Transfering")
+        return False
     ok = _verified(raw_dir / order)
     return all(ok.get(r.tar) == int(r.size_bytes) for r in t.itertuples())
 
@@ -166,6 +170,7 @@ def _processed(results: Path) -> set:
     if not p.exists():
         return set()
     m = pd.read_csv(p, dtype=str)
+    m = m[m.stage != "retry_failed"]
     last = m.groupby("tar").tail(1)
     return set(last.loc[last.stage == "processed", "tar"])
 
@@ -201,7 +206,30 @@ def plan_processing(raw_dir: Path, results: Path, order_table: pd.DataFrame):
         item = dict(order=order, tar=tar, cpp=g, ctx=ctx.loc[g.nominal_time[has]], n_missing=int((~has).sum()),
                     missing=lacking)
         (ready if final else waiting).append(item)
+    # scenes of processed TARs that had no CTX then (e.g. the CTX order was still being transferred) and have it now
+    miss = _missing_open(results) if done else None
+    if miss is not None and len(miss):
+        for (order, tar), mm in miss.groupby(["order", "tar"]):
+            if tar not in done:
+                continue
+            g = cpp[(cpp.order == order) & (cpp.tar == tar) & cpp.basename.isin(set(mm.basename))]
+            g = g[g.nominal_time.isin(ctx.index)]
+            if len(g):
+                ready.append(dict(order=order, tar=tar, key=f"{tar}#ctx-retry:{g.basename.iloc[0]}:{len(g)}", cpp=g,
+                                  ctx=ctx.loc[g.nominal_time], n_missing=0, missing=g.iloc[:0], retry=True))
     return ready, waiting
+
+
+def _missing_open(results: Path) -> pd.DataFrame:
+    """Scenes recorded in missing_ctx.csv that were not processed later (resolved_ctx.csv)."""
+    p = results / "missing_ctx.csv"
+    if not p.exists():
+        return pd.DataFrame(columns=["order", "tar", "basename", "nominal_time"])
+    m = pd.read_csv(p, dtype=str)
+    r = results / "resolved_ctx.csv"
+    if r.exists():
+        m = m[~m.basename.isin(set(pd.read_csv(r, dtype=str).basename))]
+    return m.drop_duplicates("basename")
 
 
 def _unpack_one(job):
@@ -254,14 +282,20 @@ def _process_batch(batch, raw_dir: Path, results: Path, scratch: Path, points, w
                 m = it["missing"][["order", "tar", "basename", "nominal_time"]]
                 with _LOCK:
                     m.to_csv(mp, mode="a", header=not mp.exists(), index=False)
+            if it.get("retry"):
+                rp = results / "resolved_ctx.csv"
+                with _LOCK:
+                    it["cpp"][["order", "tar", "basename", "nominal_time"]].to_csv(rp, mode="a", header=not rp.exists(),
+                                                                                  index=False)
             _record(results, order=it["order"], tar=it["tar"], stage="processed", n_scenes=len(it["cpp"]) - it["n_missing"],
-                    n_missing_ctx=it["n_missing"], seconds=sec)
+                    n_missing_ctx=it["n_missing"], seconds=sec, note="CTX arrived later" if it.get("retry") else "")
         log(f"processed {len(batch)} CPP TARs, {len(scenes)} scenes with CTX in {sec} s "
             f"({len(scenes) / max(sec, 1):.2f} scenes/s; unpack+verify {t_unpack:.0f} s on {nthreads} processes)")
         return len(scenes)
     except Exception as e:  # noqa: BLE001
-        for it in batch:
-            _record(results, order=it["order"], tar=it["tar"], stage="failed", note=f"{type(e).__name__}: {e}"[:300])
+        for it in batch:   # a failed retry keeps the TAR processed (its other scenes are done)
+            _record(results, order=it["order"], tar=it["tar"], stage="retry_failed" if it.get("retry") else "failed",
+                    note=f"{type(e).__name__}: {e}"[:300])
         log(f"FAILED batch {[it['tar'] for it in batch]}: {traceback.format_exc()[-800:]}")
         return 0
     finally:
@@ -409,7 +443,7 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
         while True:
             finished = dl_done.is_set()
             ready, waiting = plan_processing(raw, results, orders_now())
-            ready = [it for it in ready if it["tar"] not in tried]
+            ready = [it for it in ready if it.get("key", it["tar"]) not in tried]
             if ready:
                 batch, n = [], 0
                 for it in ready:
@@ -417,7 +451,7 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
                     n += len(it["cpp"])
                     if n >= per_batch:
                         break
-                tried |= {it["tar"] for it in batch}
+                tried |= {it.get("key", it["tar"]) for it in batch}
                 summary["scenes_processed"] += _process_batch(batch, raw, results, scratch, points, workers, L, extract_kw,
                                                               cth_variable)
                 continue
