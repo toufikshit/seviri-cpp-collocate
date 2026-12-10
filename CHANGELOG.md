@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (2026-12-10)
+- `parallax_pipeline.process_crops`: parallax-correct CPP scenes held only as crops (e.g. CPP kept on Google Drive
+  and cropped without a raw copy) with the CTX crops of the same nominal times. Parts go to their own results
+  folder (`assemble` and `table` work on it unchanged); scenes already corrected in another results folder
+  (`skip_results`) or twice in the crops are done once; scenes without a CTX crop wait for a later run; each crop
+  file processed is logged in `crop_parallax_runs.csv`.
+- Test: parts corrected from crops are identical to parts corrected from the raw TARs.
+
 ## 0.5.0 (2026-12-09)
 - Adaptive crops (format `scc-crop-2`): besides the site windows, a crop keeps CML networks given as boxes
   (`cml_box`, `load_boxes`: link endpoints, period, pixel margin). A scene inside a network's period keeps every

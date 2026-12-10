@@ -677,6 +677,67 @@ def check_against_crops(results_dir, crop_dir, order: str, tar: str, points, scr
         shutil.rmtree(out, ignore_errors=True)
 
 
+CROP_RUN_COLS = ["utc", "crop_path", "n_scenes", "n_failed", "seconds", "note"]
+
+
+def process_crops(cpp_crop_dir, ctx_crop_dir, results_dir, points, skip_results=(), workers="auto",
+                  cth_variable: str = "cth", log=print, **extract_kw) -> dict:
+    """Parallax-correct CPP scenes that exist only as crops (e.g. CPP held on Google Drive, cropped without a raw copy
+    on this machine), using the CTX crops of the same nominal times.
+
+    ``cpp_crop_dir``: crop files whose CPP scenes are processed; ``ctx_crop_dir``: crop files searched for CTX scenes
+    (CPP files there are ignored). Parts go to ``results_dir/parallax_cth/parts`` (keep it apart from the folder of
+    :func:`run`: both write their own part manifest); :func:`assemble` and :func:`table` work on it unchanged.
+    A scene is skipped when its part exists in ``results_dir`` or in one of ``skip_results`` (other results folders,
+    e.g. the one of :func:`run`), so a scene corrected from a raw TAR is never corrected twice. The same scene in two
+    crop files is processed once. Scenes without a CTX crop yet wait; re-running picks them up once it exists.
+    Every crop file processed is logged in ``results_dir/crop_parallax_runs.csv``. Same results as from the raw files
+    (see :func:`check_against_crops`).
+    """
+    from .api import extract
+    from .crops import CropCTH
+    results = Path(results_dir)
+    cidx = crop_index(cpp_crop_dir)
+    cpp = cidx[cidx["product"].astype(str).str.upper().str.startswith("CPP")].drop_duplicates("scene")
+    tidx = crop_index(ctx_crop_dir)
+    ctx = tidx[tidx["product"].astype(str).str.upper().str.startswith("CTX")].drop_duplicates("nominal_time")
+    done = set()
+    for r in [results, *[Path(p) for p in skip_results]]:
+        d = r / CONFIG / "parts" / "points"
+        if d.is_dir():
+            done |= set(os.listdir(d))
+    todo = cpp[~cpp.scene.isin(done)]
+    have = todo.nominal_time.isin(set(ctx.nominal_time))
+    ready, wait = todo[have], todo[~have]
+    out = dict(cpp_scenes=len(cpp), done_before=len(cpp) - len(todo), waiting_ctx=len(wait), processed=0, failed=0,
+               crop_files=0)
+    runs = results / "crop_parallax_runs.csv"
+    for crop_path, g in ready.groupby("crop_path"):
+        t0 = time.time()
+        paths = [str(Path(crop_path) / s) for s in sorted(g.scene)]
+        cfiles = sorted(set(ctx.loc[ctx.nominal_time.isin(set(g.nominal_time)), "crop_path"]))
+        note = ""
+        try:
+            s = extract(paths, results / CONFIG, points=points, parallax="cth",
+                        cth_source=CropCTH(cfiles, variable=cth_variable,
+                                           reference=extract_kw.get("cth_reference", "sea_level")),
+                        workers=workers, log=lambda *a: None, assemble=False, **extract_kw)
+            nf = len(s.get("failed", []))
+            if nf:
+                note = f"failed {s['failed'][:2]}"[:300]
+        except Exception as e:  # noqa: BLE001
+            nf, note = len(paths), f"{type(e).__name__}: {e}"[:300]
+        sec = round(time.time() - t0)
+        out["processed"] += len(paths) - nf
+        out["failed"] += nf
+        out["crop_files"] += 1
+        row = dict(utc=_now(), crop_path=crop_path, n_scenes=len(paths) - nf, n_failed=nf, seconds=sec, note=note)
+        pd.DataFrame([row], columns=CROP_RUN_COLS).to_csv(runs, mode="a", header=not runs.exists(), index=False)
+        if log:
+            log(f"{Path(crop_path).name}: {len(paths) - nf} scenes corrected from crops, {nf} failed, {sec} s")
+    return out
+
+
 def raw_deletion_plan(raw_dir, results_dir, order_table, crop_dir, checks: pd.DataFrame | None = None,
                       boxes=None) -> pd.DataFrame:
     """Which local raw TARs may be removed, with the reason. Rules:

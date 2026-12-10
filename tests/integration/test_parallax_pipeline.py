@@ -340,3 +340,41 @@ def test_crop_check_and_retire(tmp_path, monkeypatch):
     assert lst.local_ok.all() and len(lst) == 2
     s = pp.run(orders, SITES, raw, res, **kw)
     assert s["scenes_processed"] == 0 and s["processed_tars_total"] == 1
+
+
+def test_process_crops_matches_raw(tmp_path):
+    """CPP held only as crops (e.g. Drive): correcting it from crops gives the same parts as from the raw TARs;
+    scenes without a CTX crop wait, and scenes already in another results folder are skipped."""
+    from seviri_cpp_collocate.extraction.run import load_part
+    scenes = sorted(Path(SCENE_DIR).glob("CPPin*.nc"))[:3]
+    day = pd.Timestamp(scenes[0].name[5:13]).strftime("%Y-%m-%d")
+    raw, res, crops_dir = tmp_path / "raw", tmp_path / "results", tmp_path / "crops"
+    _tar(raw / "ORDCPP", "ORDCPP_1.tar", scenes)
+    cdir = tmp_path / "ctxsrc"
+    cdir.mkdir()
+    _tar(raw / "ORDCTX", "ORDCTX_1.tar", [_fake_ctx(s, cdir, 9000.0) for s in scenes[:2]])   # no CTX for scene 3
+    orders = tmp_path / "orders.csv"
+    pd.DataFrame([dict(order_id="ORDCPP", product="CPP", begin=day, end=day),
+                  dict(order_id="ORDCTX", product="CTX", begin=day, end=day)]).to_csv(orders, index=False)
+    assert pp.run(orders, SITES, raw, res, scratch_dir=tmp_path / "scratch", download=False, workers=1,
+                  log=None)["scenes_processed"] == 2
+    for o, t in (("ORDCPP", "ORDCPP_1.tar"), ("ORDCTX", "ORDCTX_1.tar")):
+        pp.crop_raw_tar(raw, o, t, crops_dir, SITES, half=20, workers=1, log=None)
+    drive = tmp_path / "drive_results"
+    s = pp.process_crops(crops_dir / "ORDCPP", crops_dir, drive, SITES, workers=1, log=None)
+    assert s["processed"] == 2 and s["waiting_ctx"] == 1 and s["failed"] == 0, s
+    for sc in scenes[:2]:
+        with load_part(res / pp.CONFIG / "parts" / "points" / sc.name) as a, \
+                load_part(drive / pp.CONFIG / "parts" / "points" / sc.name) as b:
+            assert list(a.site_id.values) == list(b.site_id.values)
+            for v in a.data_vars:
+                assert np.array_equal(a[v].values, b[v].values, equal_nan=a[v].dtype.kind == "f"), v
+    runs = pd.read_csv(drive / "crop_parallax_runs.csv")
+    assert runs.n_scenes.sum() == 2 and runs.n_failed.sum() == 0
+    # re-run: nothing new; with the raw results as skip list a fresh folder does nothing either
+    assert pp.process_crops(crops_dir / "ORDCPP", crops_dir, drive, SITES, workers=1, log=None)["processed"] == 0
+    s3 = pp.process_crops(crops_dir / "ORDCPP", crops_dir, tmp_path / "other", SITES, skip_results=[res], workers=1,
+                          log=None)
+    assert s3["processed"] == 0 and s3["done_before"] == 2 and s3["waiting_ctx"] == 1
+    r = pp.assemble(SITES, drive, workers=1, log=None)
+    assert r["n_scenes"] == 2 and (pp.table(r["points_file"]).parallax_status == 1).all()
