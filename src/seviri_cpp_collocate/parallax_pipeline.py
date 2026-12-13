@@ -96,7 +96,7 @@ def add_held_tars(raw_dir, order_id: str, tars, log=print) -> pd.DataFrame:
     if is_server_order(order_id):
         raise ValueError("a held order id must not start with ORD")
     od = Path(raw_dir) / order_id
-    known = pd.read_csv(od / "tars.csv") if (od / "tars.csv").exists() else pd.DataFrame(columns=["tar", "size_bytes"])
+    known = _read_tars(od / "tars.csv")
     out = []
     for t in tars:
         p = od / Path(t).name
@@ -112,11 +112,28 @@ def add_held_tars(raw_dir, order_id: str, tars, log=print) -> pd.DataFrame:
         out.append(mem)
         if log:
             log(f"{order_id}/{p.name}: {len(mem)} scenes registered ({size / 2**30:.2f} GiB)")
-    known.to_csv(od / "tars.csv", index=False)
+    _write_csv_atomic(known, od / "tars.csv")
     return pd.concat(out, ignore_index=True) if out else pd.DataFrame()
 
 
 # ------------------------------------------------------------------------------------------------ download
+def _write_csv_atomic(df: pd.DataFrame, path: Path) -> None:
+    """Write a CSV via a temporary file and a rename, so a reader never sees it half written."""
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    df.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+
+
+def _read_tars(path: Path) -> pd.DataFrame:
+    """An order's ``tars.csv``; empty if missing or empty (2026-12-12: the processing job read it while the
+    downloader was rewriting it in place and stopped with EmptyDataError)."""
+    try:
+        return pd.read_csv(path)
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return pd.DataFrame(columns=["tar", "size_bytes"])
+
+
 def _verified(order_dir: Path) -> dict:
     """{tar: size} of TARs whose download manifest says ok and whose file is present with that size."""
     m = read_manifest(order_dir)
@@ -162,7 +179,7 @@ def listing(order_table: pd.DataFrame, raw_dir: Path, session, log, quiet: bool 
                 log(f"{o.order_id} ({o.product} {o.begin:%Y-%m-%d}..{o.end:%Y-%m-%d}): not on the server ({str(e)[:100]})")
             continue
         od.mkdir(parents=True, exist_ok=True)
-        t.to_csv(od / "tars.csv", index=False)
+        _write_csv_atomic(t, od / "tars.csv")
         ok = {**_retired(od), **_verified(od)}
         for r in t.itertuples():
             rows.append(dict(order=o.order_id, product=o.product, begin=o.begin, tar=r.tar,
@@ -175,10 +192,7 @@ def listing(order_table: pd.DataFrame, raw_dir: Path, session, log, quiet: bool 
 
 
 def _order_complete(raw_dir: Path, order: str) -> bool:
-    tp = raw_dir / order / "tars.csv"
-    if not tp.exists():
-        return False
-    t = pd.read_csv(tp)
+    t = _read_tars(raw_dir / order / "tars.csv")
     if t.empty:   # the server lists an order folder before its TARs are there (status "Transfering")
         return False
     ok = {**_retired(raw_dir / order), **_verified(raw_dir / order)}
