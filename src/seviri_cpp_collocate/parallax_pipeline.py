@@ -477,7 +477,9 @@ def run(orders_csv, points, raw_dir, results_dir, scratch_dir=None, session=None
                     first = True
                     while True:
                         lst = listing(orders_now(), raw, session, L, quiet=not first)
-                        todo = lst[~lst.local_ok].sort_values(["begin", "product", "tar"])
+                        # astype(bool): with no ready order the column is empty object dtype, and ~ of it would
+                        # select columns instead of rows (KeyError 'begin')
+                        todo = lst[~lst.local_ok.astype(bool)].sort_values(["begin", "product", "tar"])
                         new = [r for r in todo.itertuples() if (r.order, r.tar) not in futs or
                                (futs[(r.order, r.tar)].done() and attempts.get((r.order, r.tar), 0) < 3)]
                         if first or new:
